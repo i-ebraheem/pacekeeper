@@ -105,6 +105,7 @@ export class Lane {
         this.#pumpAgain = false;
         const now = this.#clock.now();
         for (let next = this.#queue.peek(); next !== undefined; next = this.#queue.peek()) {
+          if (this.#inFlight >= this.options.maxConcurrent) break; // a settle pumps again
           if (this.#window.nextAllowedAt(now) > now) break;
           this.#queue.remove(next);
           this.#start(next.value, now);
@@ -181,8 +182,11 @@ export class Lane {
     let at = Infinity;
     let ref = false;
     if (this.#queue.size > 0) {
-      at = this.#window.nextAllowedAt(now);
-      ref = true;
+      // Blocked only by maxConcurrent: a settle will pump, no timer needed.
+      if (this.#inFlight < this.options.maxConcurrent) {
+        at = this.#window.nextAllowedAt(now);
+        ref = true;
+      }
     } else if (this.#inFlight === 0 && this.#evictable && this.#evictIdleAfterMs !== Infinity) {
       at = this.#evictAt();
     }
