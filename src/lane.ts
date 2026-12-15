@@ -1,4 +1,5 @@
 import type { Clock, TimerHandle } from './clock.js';
+import { resolveRetryAfterMs, type Outcome } from './detect.js';
 import { ClearedError, DisposedError, DroppedError, QueueFullError } from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
@@ -198,6 +199,8 @@ export class Lane {
 
   #finish(call: Call, result: 'fulfilled' | 'rejected', value: unknown): void {
     const now = this.#clock.now();
+    // Detect before settling, so a retry the caller makes at once finds the key paused.
+    this.#detect(result === 'fulfilled' ? { ok: true, value } : { ok: false, error: value }, now);
     this.#settle(call, result, value);
     this.#inFlight--;
     this.#running.delete(call);
@@ -210,6 +213,36 @@ export class Lane {
     });
     this.#checkDisposed();
     this.#pump();
+  }
+
+  /** Run the detector on a settled call and apply any Retry-After pause. */
+  #detect(outcome: Outcome, now: number): void {
+    const { detector, pauseOnRetryAfter, maxRetryAfterMs } = this.options;
+    if (detector === undefined) return;
+    // Only a literal `true` counts; JS detectors may return anything.
+    let hit: unknown = false;
+    try {
+      hit = detector.isRemoteRateLimit(outcome);
+    } catch (error) {
+      this.#emit('error', { key: this.key, error, source: 'detector' });
+    }
+    if (hit !== true) return;
+    let retryAfterMs: number | null = null;
+    if (detector.retryAfter !== undefined) {
+      try {
+        retryAfterMs = resolveRetryAfterMs(detector.retryAfter(outcome), this.#clock.wallNow());
+      } catch (error) {
+        this.#emit('error', { key: this.key, error, source: 'detector' });
+      }
+    }
+    let pausedUntil: number | null = null;
+    const pauseMs = retryAfterMs === null ? 0 : Math.min(retryAfterMs, maxRetryAfterMs);
+    if (pauseOnRetryAfter && pauseMs > 0 && !this.#disposed) {
+      this.#blockedUntil = Math.max(this.#blockedUntil, now + pauseMs);
+      pausedUntil = this.#toWall(this.#pauseEnd());
+    }
+    this.#emit('remoteRateLimited', { key: this.key, retryAfterMs, pausedUntil });
+    this.#updatePauseState(now);
   }
 
   #settle(call: Call, result: CallResult, value: unknown): void {
