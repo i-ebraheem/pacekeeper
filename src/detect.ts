@@ -126,3 +126,24 @@ export function readHeader(headers: unknown, name: string): string | undefined {
   if (Array.isArray(value)) return value.map(String).join(', ');
   return undefined;
 }
+
+export interface DetectorOptions {
+  /** HTTP statuses that mean "rate limited". Default `[429]`. */
+  statuses?: readonly number[];
+}
+
+/** Validate detector options and return the status set. */
+export function statusSet(options: DetectorOptions | undefined, name: string): Set<number> {
+  const statuses: unknown = options?.statuses ?? [429];
+  if (!Array.isArray(statuses) || !statuses.every((s) => Number.isInteger(s))) {
+    throw new TypeError(`${name}: expected statuses to be an array of integers`);
+  }
+  return new Set(statuses as number[]);
+}
+
+/** An object with a numeric `status`, read structurally. */
+export function statusOf(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const status = (value as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
