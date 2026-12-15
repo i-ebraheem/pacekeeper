@@ -2,7 +2,7 @@ import type { Clock, TimerHandle } from './clock.js';
 import { ClearedError, DisposedError, DroppedError, QueueFullError } from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
-import type { CallResult, PacerEvents, RunFn } from './types.js';
+import type { CallResult, PacerEvents, PacerStats, RunFn } from './types.js';
 import { StartWindow } from './window.js';
 
 export type Emit = <E extends keyof PacerEvents>(event: E, payload: PacerEvents[E]) => void;
@@ -42,6 +42,8 @@ export class Lane {
   #evictable: boolean;
 
   #queue = new PriorityQueue<Call>();
+  /** Queued calls in arrival order (the first is the oldest), for stats. */
+  #waiting = new Set<Call>();
   /** One abort listener per distinct signal, shared by that signal's queued calls. */
   #signals = new Map<AbortSignal, { calls: Set<Call>; onAbort: () => void }>();
   #window: StartWindow;
@@ -122,6 +124,7 @@ export class Lane {
         entry: undefined,
       };
       call.entry = this.#queue.push(call, priority);
+      this.#waiting.add(call);
       this.#attachSignal(call);
       this.#busy = true;
       this.#emit('queued', { key: this.key, priority, queued: this.#queue.size });
@@ -159,6 +162,7 @@ export class Lane {
   #removeQueued(call: Call, reason: unknown, result: CallResult, now: number): void {
     if (call.entry !== undefined) this.#queue.remove(call.entry);
     call.entry = undefined;
+    this.#waiting.delete(call);
     this.#detachSignal(call);
     this.#settle(call, result, reason);
     this.#emit('done', { key: this.key, result, waitMs: now - call.queuedAt, runMs: null });
@@ -166,6 +170,7 @@ export class Lane {
 
   #start(call: Call, now: number): void {
     call.entry = undefined;
+    this.#waiting.delete(call);
     this.#detachSignal(call);
     call.startedAt = now;
     this.#window.record(now);
@@ -212,6 +217,26 @@ export class Lane {
     call.settled = true;
     if (result === 'fulfilled') call.resolve(value);
     else call.reject(value);
+  }
+
+  /** Snapshot of this key's state. */
+  stats(): PacerStats {
+    const now = this.#clock.now();
+    const end = this.#pauseEnd();
+    const paused = end > now;
+    const oldestQueued = this.#waiting.values().next();
+    const oldestRunning = this.#running.values().next();
+    return {
+      key: this.key,
+      queued: this.#queue.size,
+      inFlight: this.#inFlight,
+      startsInWindow: this.#window.startsInWindow(now),
+      paused,
+      pauseReason: paused ? this.#pauseReason() : null,
+      pausedUntil: paused ? this.#toWall(end) : null,
+      oldestWaitMs: oldestQueued.done === true ? 0 : now - oldestQueued.value.queuedAt,
+      longestRunningMs: oldestRunning.done === true ? 0 : now - oldestRunning.value.startedAt,
+    };
   }
 
   // --------------------------------------------------------------- aborts
