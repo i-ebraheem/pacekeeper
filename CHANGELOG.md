@@ -27,5 +27,5 @@ versions may contain breaking changes; they are listed here.
   `Symbol.asyncDispose`).
 - Error classes with stable `code`s and `isPacekeeperError()`.
 
-[Unreleased]: https://github.com/EbraheemTammam/pacekeeper/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/EbraheemTammam/pacekeeper/releases/tag/v0.1.0
+[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/i-ebraheem/pacekeeper/releases/tag/v0.1.0

@@ -14,7 +14,7 @@ read [docs/internals.md](docs/internals.md) first.
 ## Setup
 
 ```sh
-git clone https://github.com/EbraheemTammam/pacekeeper.git
+git clone https://github.com/i-ebraheem/pacekeeper.git
 cd pacekeeper
 npm ci
 npm test
