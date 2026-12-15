@@ -1,5 +1,5 @@
 import type { Clock, TimerHandle } from './clock.js';
-import { DroppedError, QueueFullError } from './errors.js';
+import { ClearedError, DisposedError, DroppedError, QueueFullError } from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
 import type { CallResult, PacerEvents, RunFn } from './types.js';
@@ -31,7 +31,7 @@ interface Call {
   entry: Entry<Call> | undefined;
 }
 
-/** Per-key state machine: queue, start window, running calls and one timer. */
+/** Per-key state machine: queue, start window, running calls, pauses and one timer. */
 export class Lane {
   readonly key: string;
   readonly options: ResolvedKeyOptions;
@@ -50,6 +50,17 @@ export class Lane {
   #running = new Set<Call>();
   #lastActivity: number;
   #busy = false;
+  #idleWaiters: (() => void)[] = [];
+
+  /** Pause end times on the monotonic clock; 0 when none. */
+  #manualUntil = 0;
+  #blockedUntil = 0;
+  /** Pause state as last reported through events. */
+  #reportedPause = { paused: false, until: 0 };
+
+  #disposed = false;
+  #disposePromise: Promise<void> | undefined;
+  #resolveDispose: (() => void) | undefined;
 
   #timer: { handle: TimerHandle } | undefined;
   #pumping = false;
@@ -75,9 +86,19 @@ export class Lane {
     return this.#queue.size;
   }
 
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
+  // ---------------------------------------------------------------- calls
+
   /** Queue `fn`. Arguments must already be validated. Never throws. */
   run<T>(fn: RunFn<T>, signal: AbortSignal | undefined, priority: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      if (this.#disposed) {
+        reject(new DisposedError());
+        return;
+      }
       if (signal?.aborted === true) {
         // Aborts reject with the signal's reason unchanged, whatever it is.
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
@@ -127,7 +148,11 @@ export class Lane {
   }
 
   #canStart(now: number): boolean {
-    return this.#inFlight < this.options.maxConcurrent && this.#window.nextAllowedAt(now) <= now;
+    return (
+      this.#pauseEnd() <= now &&
+      this.#inFlight < this.options.maxConcurrent &&
+      this.#window.nextAllowedAt(now) <= now
+    );
   }
 
   /** Reject a call that has not started and emit its `done`. */
@@ -137,70 +162,6 @@ export class Lane {
     this.#detachSignal(call);
     this.#settle(call, result, reason);
     this.#emit('done', { key: this.key, result, waitMs: now - call.queuedAt, runMs: null });
-  }
-
-  #attachSignal(call: Call): void {
-    const { signal } = call;
-    if (signal === undefined) return;
-    let record = this.#signals.get(signal);
-    if (record === undefined) {
-      const onAbort = (): void => {
-        this.#onAbort(signal);
-      };
-      record = { calls: new Set(), onAbort };
-      this.#signals.set(signal, record);
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    record.calls.add(call);
-  }
-
-  #detachSignal(call: Call): void {
-    const { signal } = call;
-    if (signal === undefined) return;
-    const record = this.#signals.get(signal);
-    if (record === undefined) return;
-    record.calls.delete(call);
-    if (record.calls.size === 0) {
-      this.#signals.delete(signal);
-      signal.removeEventListener('abort', record.onAbort);
-    }
-  }
-
-  #onAbort(signal: AbortSignal): void {
-    const record = this.#signals.get(signal);
-    if (record === undefined) return;
-    this.#signals.delete(signal);
-    const now = this.#clock.now();
-    for (const call of [...record.calls]) {
-      this.#removeQueued(call, signal.reason, 'aborted', now);
-    }
-    this.#pump();
-  }
-
-  #pump(): void {
-    if (this.#pumping) {
-      this.#pumpAgain = true;
-      return;
-    }
-    this.#pumping = true;
-    try {
-      do {
-        this.#pumpAgain = false;
-        const now = this.#clock.now();
-        for (let next = this.#queue.peek(); next !== undefined; next = this.#queue.peek()) {
-          if (this.#inFlight >= this.options.maxConcurrent) break; // a settle pumps again
-          if (this.#window.nextAllowedAt(now) > now) break;
-          this.#queue.remove(next);
-          this.#start(next.value, now);
-        }
-        this.#checkIdle();
-        this.#reschedule(now);
-        // A listener may have called back into the lane and set #pumpAgain.
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-      } while (this.#pumpAgain);
-    } finally {
-      this.#pumping = false;
-    }
   }
 
   #start(call: Call, now: number): void {
@@ -242,6 +203,7 @@ export class Lane {
       waitMs: call.startedAt - call.queuedAt,
       runMs: now - call.startedAt,
     });
+    this.#checkDisposed();
     this.#pump();
   }
 
@@ -252,25 +214,224 @@ export class Lane {
     else call.reject(value);
   }
 
+  // --------------------------------------------------------------- aborts
+
+  #attachSignal(call: Call): void {
+    const { signal } = call;
+    if (signal === undefined) return;
+    let record = this.#signals.get(signal);
+    if (record === undefined) {
+      const onAbort = (): void => {
+        this.#onAbort(signal);
+      };
+      record = { calls: new Set(), onAbort };
+      this.#signals.set(signal, record);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    record.calls.add(call);
+  }
+
+  #detachSignal(call: Call): void {
+    const { signal } = call;
+    if (signal === undefined) return;
+    const record = this.#signals.get(signal);
+    if (record === undefined) return;
+    record.calls.delete(call);
+    if (record.calls.size === 0) {
+      this.#signals.delete(signal);
+      signal.removeEventListener('abort', record.onAbort);
+    }
+  }
+
+  #onAbort(signal: AbortSignal): void {
+    const record = this.#signals.get(signal);
+    if (record === undefined) return;
+    this.#signals.delete(signal);
+    const now = this.#clock.now();
+    for (const call of [...record.calls]) {
+      this.#removeQueued(call, signal.reason, 'aborted', now);
+    }
+    this.#pump();
+  }
+
+  // --------------------------------------------------------------- pauses
+
+  /** Manual pause: start nothing for `forMs`. Extends an active pause to the later end. */
+  pause(forMs: number): void {
+    if (this.#disposed) return;
+    this.#manualUntil = Math.max(this.#manualUntil, this.#clock.now() + forMs);
+    this.#pump();
+  }
+
+  /** End the manual pause. */
+  resume(): void {
+    if (this.#disposed) return;
+    this.#manualUntil = 0;
+    this.#pump();
+  }
+
+  /** End the Retry-After pause. */
+  clearPause(): void {
+    if (this.#disposed) return;
+    this.#blockedUntil = 0;
+    this.#pump();
+  }
+
+  /** Retry-After pause until `until` (monotonic). Extends to the later end. Does not pump. */
+  blockUntil(until: number): void {
+    if (this.#disposed) return;
+    this.#blockedUntil = Math.max(this.#blockedUntil, until);
+    this.#updatePauseState(this.#clock.now());
+  }
+
+  #pauseEnd(): number {
+    return Math.max(this.#manualUntil, this.#blockedUntil);
+  }
+
+  #pauseReason(): 'manual' | 'retry-after' {
+    return this.#manualUntil >= this.#blockedUntil ? 'manual' : 'retry-after';
+  }
+
+  /** Convert a monotonic time to wall-clock epoch milliseconds. */
+  #toWall(t: number): number {
+    return t - this.#clock.now() + this.#clock.wallNow();
+  }
+
+  /** Emit `paused` when a pause starts or its end moves later, `resumed` when it ends. */
+  #updatePauseState(now: number): void {
+    const end = this.#pauseEnd();
+    const reported = this.#reportedPause;
+    if (end > now) {
+      if (!reported.paused || end > reported.until) {
+        this.#reportedPause = { paused: true, until: end };
+        this.#emit('paused', {
+          key: this.key,
+          reason: this.#pauseReason(),
+          until: this.#toWall(end),
+        });
+      } else {
+        reported.until = end;
+      }
+    } else if (reported.paused) {
+      this.#reportedPause = { paused: false, until: 0 };
+      this.#emit('resumed', { key: this.key });
+    }
+  }
+
+  // ------------------------------------------------------ queue lifecycle
+
+  /** Reject every queued call with ClearedError. */
+  clearQueue(): void {
+    const now = this.#clock.now();
+    for (const entry of this.#queue.clear()) {
+      this.#removeQueued(entry.value, new ClearedError(this.key), 'cleared', now);
+    }
+    this.#pump();
+  }
+
+  /** Resolves when nothing is queued or running. */
+  onIdle(): Promise<void> {
+    if (this.#queue.size === 0 && this.#inFlight === 0) return Promise.resolve();
+    return new Promise((resolve) => this.#idleWaiters.push(resolve));
+  }
+
+  /** Reject queued calls, stop timers, and resolve once running calls settle. Idempotent. */
+  dispose(): Promise<void> {
+    if (this.#disposePromise !== undefined) return this.#disposePromise;
+    this.#disposed = true;
+    this.#clearTimer();
+    const now = this.#clock.now();
+    for (const entry of this.#queue.clear()) {
+      this.#removeQueued(entry.value, new DisposedError(), 'disposed', now);
+    }
+    this.#disposePromise = new Promise((resolve) => {
+      this.#resolveDispose = resolve;
+    });
+    this.#checkDisposed();
+    this.#checkIdle();
+    return this.#disposePromise;
+  }
+
+  #checkDisposed(): void {
+    if (this.#disposed && this.#inFlight === 0 && this.#resolveDispose !== undefined) {
+      this.#resolveDispose();
+      this.#resolveDispose = undefined;
+    }
+  }
+
   #checkIdle(): void {
     if (!this.#busy || this.#queue.size > 0 || this.#inFlight > 0) return;
     this.#busy = false;
     this.#emit('idle', { key: this.key });
+    const waiters = this.#idleWaiters;
+    this.#idleWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
-  #reschedule(now: number): void {
+  // ----------------------------------------------------------- scheduling
+
+  /** Start every call the limits allow, then arm the timer for the next useful time. */
+  #pump(): void {
+    if (this.#disposed) {
+      this.#checkIdle();
+      return;
+    }
+    if (this.#pumping) {
+      this.#pumpAgain = true;
+      return;
+    }
+    this.#pumping = true;
+    try {
+      do {
+        this.#pumpAgain = false;
+        const now = this.#clock.now();
+        this.#updatePauseState(now); // `resumed` comes before the starts it allows
+        for (let next = this.#queue.peek(); next !== undefined; next = this.#queue.peek()) {
+          if (this.#pauseEnd() > now) break; // paused
+          if (this.#inFlight >= this.options.maxConcurrent) break; // a settle pumps again
+          if (this.#window.nextAllowedAt(now) > now) break; // window full
+          this.#queue.remove(next);
+          this.#start(next.value, now);
+        }
+        this.#checkIdle();
+        this.#reschedule(now);
+        // A listener may have called back into the lane and set #pumpAgain.
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+      } while (this.#pumpAgain);
+    } finally {
+      this.#pumping = false;
+    }
+  }
+
+  #clearTimer(): void {
     if (this.#timer !== undefined) {
       this.#clock.clearTimer(this.#timer.handle);
       this.#timer = undefined;
     }
+  }
+
+  /**
+   * One timer per lane. Ref'd (keeps the process alive) only while calls are
+   * queued and waiting for a known time; unref'd for pause ends and eviction.
+   */
+  #reschedule(now: number): void {
+    this.#clearTimer();
+    if (this.#disposed) return;
+    const pauseEnd = this.#pauseEnd();
     let at = Infinity;
     let ref = false;
     if (this.#queue.size > 0) {
-      // Blocked only by maxConcurrent: a settle will pump, no timer needed.
-      if (this.#inFlight < this.options.maxConcurrent) {
+      if (pauseEnd > now) {
+        at = Math.max(pauseEnd, this.#window.nextAllowedAt(now));
+        ref = true;
+      } else if (this.#inFlight < this.options.maxConcurrent) {
+        // Blocked only by maxConcurrent: a settle will pump, no timer needed.
         at = this.#window.nextAllowedAt(now);
         ref = true;
       }
+    } else if (pauseEnd > now) {
+      // Wake at the pause end so `resumed` is emitted, without keeping the process alive.
+      at = pauseEnd;
     } else if (this.#inFlight === 0 && this.#evictable && this.#evictIdleAfterMs !== Infinity) {
       at = this.#evictAt();
     }
@@ -292,12 +453,17 @@ export class Lane {
     return Math.max(
       this.#window.newestStart() + this.options.intervalMs,
       this.#lastActivity + this.#evictIdleAfterMs,
+      this.#pauseEnd(),
     );
   }
 
   #isEvictable(now: number): boolean {
     return (
-      this.#evictable && this.#queue.size === 0 && this.#inFlight === 0 && this.#evictAt() <= now
+      this.#evictable &&
+      !this.#disposed &&
+      this.#queue.size === 0 &&
+      this.#inFlight === 0 &&
+      this.#evictAt() <= now
     );
   }
 
