@@ -37,12 +37,25 @@ function hasUnref(value: unknown): value is Unrefable {
   );
 }
 
+/** Let a timer not keep the process alive, where the runtime supports it. */
+function unrefTimer(handle: unknown): void {
+  if (hasUnref(handle)) {
+    handle.unref(); // Node, Bun, recent Deno
+    return;
+  }
+  // Older Deno releases return numeric ids and offer Deno.unrefTimer instead.
+  const deno = (globalThis as { Deno?: { unrefTimer?: unknown } }).Deno;
+  if (typeof handle === 'number' && typeof deno?.unrefTimer === 'function') {
+    (deno.unrefTimer as (id: number) => void)(handle);
+  }
+}
+
 export const systemClock: Clock = {
   now: () => performance.now(),
   wallNow: () => Date.now(),
   setTimer(fn, ms, { ref }) {
     const handle: unknown = setTimeout(fn, clampDelay(ms));
-    if (!ref && hasUnref(handle)) handle.unref();
+    if (!ref) unrefTimer(handle);
     return handle;
   },
   clearTimer(handle) {

@@ -36,6 +36,34 @@ describe('systemClock', () => {
     expect(spy).toHaveBeenCalledOnce();
   });
 
+  it('unrefs numeric handles with Deno.unrefTimer when it exists', () => {
+    const unrefTimer = vi.fn();
+    vi.stubGlobal('Deno', { unrefTimer });
+    try {
+      vi.spyOn(globalThis, 'setTimeout').mockReturnValue(42 as never);
+      systemClock.setTimer(() => undefined, 5, { ref: false });
+      expect(unrefTimer).toHaveBeenCalledExactlyOnceWith(42);
+      systemClock.setTimer(() => undefined, 5, { ref: true });
+      expect(unrefTimer).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("prefers the handle's own unref()", () => {
+    const unrefTimer = vi.fn();
+    const unref = vi.fn();
+    vi.stubGlobal('Deno', { unrefTimer });
+    try {
+      vi.spyOn(globalThis, 'setTimeout').mockReturnValue({ unref } as never);
+      systemClock.setTimer(() => undefined, 5, { ref: false });
+      expect(unref).toHaveBeenCalledOnce();
+      expect(unrefTimer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('clamps delays above MAX_TIMER_MS', () => {
     const spy = vi.spyOn(globalThis, 'setTimeout').mockReturnValue(1 as never);
     systemClock.setTimer(() => undefined, 30 * 24 * 3600 * 1000, { ref: false });
