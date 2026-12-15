@@ -1,0 +1,88 @@
+import type { Detector, Outcome } from './detect.js';
+
+export type { Detector, Outcome };
+
+/** The function a caller wants paced. It receives the call's `AbortSignal`, if any. */
+export type RunFn<T> = (ctx: { signal: AbortSignal | undefined }) => T | PromiseLike<T>;
+
+/** Limits and behaviour for one key. */
+export interface KeyOptions {
+  /** Starts allowed per window. Integer from 1 to 1 000 000. */
+  limit: number;
+  /** Window length in milliseconds. Finite, greater than 0. */
+  intervalMs: number;
+  /** Calls allowed to run at once. Integer >= 1 or `Infinity` (default). */
+  maxConcurrent?: number;
+  /** Calls allowed to wait. Integer >= 0 or `Infinity` (default). */
+  maxQueueSize?: number;
+  /** What to do when the queue is full. Default `'reject'`. */
+  overflow?: 'reject' | 'drop-oldest';
+  /** Pause the key when the detector reports a `Retry-After`. Requires `detector`. Default false. */
+  pauseOnRetryAfter?: boolean;
+  /** Upper bound for one `Retry-After` pause, in milliseconds. Default 60 000. */
+  maxRetryAfterMs?: number;
+  /** Recognizes the remote service's rate-limit responses. Default: none. */
+  detector?: Detector;
+}
+
+export interface PacerOptions extends KeyOptions {
+  /** Per-key overrides. Called once each time a key's state is created. */
+  keys?: (key: string) => Partial<KeyOptions> | undefined;
+  /** Remove a key's state after this long unused, in milliseconds. Default 60 000. */
+  evictIdleAfterMs?: number;
+}
+
+export interface RunOptions {
+  /** Aborting removes the call if it is still queued, and is passed to `fn`. */
+  signal?: AbortSignal;
+  /** Safe integer. Higher starts first; default 0. */
+  priority?: number;
+}
+
+export interface PacerStats {
+  key: string;
+  queued: number;
+  inFlight: number;
+  startsInWindow: number;
+  /** A manual or `Retry-After` pause is active. */
+  paused: boolean;
+  /** The pause source with the later end. */
+  pauseReason: 'manual' | 'retry-after' | null;
+  /** Wall-clock epoch milliseconds at which the pause ends. */
+  pausedUntil: number | null;
+  /** How long the oldest queued call has waited; 0 when nothing is queued. */
+  oldestWaitMs: number;
+  /** How long the longest running call has run; 0 when nothing is running. */
+  longestRunningMs: number;
+}
+
+export type CallResult = 'fulfilled' | 'rejected' | 'aborted' | 'dropped' | 'cleared' | 'disposed';
+
+export interface PacerEvents {
+  queued: { key: string; priority: number; queued: number };
+  started: { key: string; waitMs: number; inFlight: number };
+  done: { key: string; result: CallResult; waitMs: number; runMs: number | null };
+  remoteRateLimited: { key: string; retryAfterMs: number | null; pausedUntil: number | null };
+  paused: { key: string; reason: 'manual' | 'retry-after'; until: number };
+  resumed: { key: string };
+  idle: { key: string };
+  error: { key: string; error: unknown; source: 'detector' | 'listener' };
+}
+
+/** Handle for one key. It looks up the key's state on every call. */
+export interface KeyHandle {
+  readonly key: string;
+  run<T>(fn: RunFn<T>, options?: RunOptions): Promise<T>;
+  /** Zeros if the key has no state; never creates it. */
+  stats(): PacerStats;
+  /** Resolves at once if the key has no state. */
+  onIdle(): Promise<void>;
+  /** Start no calls for `forMs` milliseconds. Extends an active pause to the later end. */
+  pause(options: { forMs: number }): void;
+  /** End the manual pause. */
+  resume(): void;
+  /** End the `Retry-After` pause. */
+  clearPause(): void;
+  /** Reject every queued call with `ClearedError`. */
+  clearQueue(): void;
+}
