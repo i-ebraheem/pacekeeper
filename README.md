@@ -146,11 +146,10 @@ A detector is any object with `isRemoteRateLimit(outcome)` and an optional
 number, or a raw `Retry-After` header string (seconds or an HTTP date).
 
 ```js
-// Pause 5 s on any 429 from a client that throws { status } errors,
-// including 429s without Retry-After.
+// A client that throws { status, headers } errors.
 const detector = {
   isRemoteRateLimit: (o) => !o.ok && o.error?.status === 429,
-  retryAfter: (o) => o.error?.headers?.['retry-after'] ?? 5000,
+  retryAfter: (o) => o.error?.headers?.['retry-after'],
 };
 ```
 
@@ -171,8 +170,22 @@ itself is passed back to you unchanged and is not retried. Detection runs
 before your promise settles, so a retry you make straight away waits for the
 pause.
 
-A 429 without `Retry-After`, or with a value of 0 or a date in the past,
-causes no pause. All three HTTP-date formats from RFC 9110 are accepted.
+A 429 without a valid `Retry-After` causes no pause unless you set
+`fallbackPauseMs`; then the key pauses for that long (also capped by
+`maxRetryAfterMs`). A `Retry-After` of 0 or a date in the past means the
+server asked for no wait, so it never pauses. All three HTTP-date formats from
+RFC 9110 are accepted.
+
+```ts
+// Pause 5 s on a 429 that does not say how long to wait.
+new Pacer({
+  limit: 10,
+  intervalMs: 1000,
+  detector: fetchDetector(),
+  pauseOnRetryAfter: true,
+  fallbackPauseMs: 5000,
+});
+```
 
 ### Manual pauses
 

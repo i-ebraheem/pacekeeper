@@ -16,6 +16,50 @@ const detector: Detector = {
   retryAfter: (o) => ((o.ok ? o.value : o.error) as Resp).retryAfter,
 };
 
+describe('Lane: fallbackPauseMs', () => {
+  const opts = { limit: 5, intervalMs: 1000, detector, pauseOnRetryAfter: true };
+
+  it('pauses for fallbackPauseMs when the rate limit has no Retry-After', async () => {
+    const { lane, clock, events } = makeLane({ ...opts, fallbackPauseMs: 5000 });
+    await lane.run(() => ({ status: 429 }), undefined, 0);
+    expect(events.find((e) => e.event === 'remoteRateLimited')).toMatchObject({
+      retryAfterMs: null,
+      pausedUntil: WALL0 + 5000,
+    });
+    const { starts, task } = recorder(clock);
+    void lane.run(task('next'), undefined, 0);
+    await clock.advance(4999);
+    expect(starts).toEqual([]);
+    await clock.advance(1);
+    expect(starts).toEqual([{ label: 'next', at: 5000 }]);
+  });
+
+  it('uses the fallback for an invalid Retry-After, but not for a valid 0', async () => {
+    const { lane, events } = makeLane({ ...opts, fallbackPauseMs: 5000 });
+    await lane.run(() => ({ status: 429, retryAfter: 'soon' }), undefined, 0);
+    expect(lane.stats()).toMatchObject({ paused: true, pauseReason: 'retry-after' });
+    lane.clearPause();
+    await lane.run(() => ({ status: 429, retryAfter: '0' }), undefined, 0);
+    expect(lane.stats().paused).toBe(false);
+    expect(events.filter((e) => e.event === 'paused')).toHaveLength(1);
+  });
+
+  it('caps the fallback at maxRetryAfterMs and prefers a valid Retry-After', async () => {
+    const { lane, events } = makeLane({ ...opts, fallbackPauseMs: 5000, maxRetryAfterMs: 2000 });
+    await lane.run(() => ({ status: 429 }), undefined, 0);
+    expect(events.find((e) => e.event === 'paused')).toMatchObject({ until: WALL0 + 2000 });
+    lane.clearPause();
+    await lane.run(() => ({ status: 429, retryAfter: '1' }), undefined, 0);
+    expect(lane.stats().pausedUntil).toBe(WALL0 + 1000);
+  });
+
+  it('causes no pause without fallbackPauseMs', async () => {
+    const { lane } = makeLane(opts);
+    await lane.run(() => ({ status: 429 }), undefined, 0);
+    expect(lane.stats().paused).toBe(false);
+  });
+});
+
 describe('Lane: detection', () => {
   it('passes both fulfilled and rejected outcomes to the detector', async () => {
     const seen: Outcome[] = [];

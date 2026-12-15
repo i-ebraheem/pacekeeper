@@ -9,6 +9,7 @@ export interface ResolvedKeyOptions {
   overflow: 'reject' | 'drop-oldest';
   pauseOnRetryAfter: boolean;
   maxRetryAfterMs: number;
+  fallbackPauseMs: number | undefined;
   detector: Detector | undefined;
 }
 
@@ -24,6 +25,7 @@ const KEY_FIELDS = [
   'overflow',
   'pauseOnRetryAfter',
   'maxRetryAfterMs',
+  'fallbackPauseMs',
   'detector',
 ] as const satisfies readonly (keyof KeyOptions)[];
 
@@ -145,6 +147,15 @@ export function resolveKeyOptions(
   if (!isNum(maxRetry) || !Number.isFinite(maxRetry) || maxRetry < 0) {
     fail(RangeError, 'maxRetryAfterMs', key, 'a finite number >= 0', maxRetryAfterMs);
   }
+  const fallback = merged['fallbackPauseMs'];
+  if (fallback !== undefined) {
+    if (!isNum(fallback) || !Number.isFinite(fallback) || fallback <= 0) {
+      fail(RangeError, 'fallbackPauseMs', key, 'a finite number greater than 0', fallback);
+    }
+    if (!pauseOnRetryAfter) {
+      fail(TypeError, 'fallbackPauseMs', key, 'pauseOnRetryAfter to be true when set', fallback);
+    }
+  }
 
   return {
     limit,
@@ -154,6 +165,7 @@ export function resolveKeyOptions(
     overflow,
     pauseOnRetryAfter,
     maxRetryAfterMs: maxRetry,
+    fallbackPauseMs: fallback,
     detector,
   };
 }

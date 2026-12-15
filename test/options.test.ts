@@ -56,6 +56,9 @@ describe('resolveKeyOptions', () => {
     ['pauseOnRetryAfter', 'yes', TypeError],
     ['maxRetryAfterMs', -1, RangeError],
     ['maxRetryAfterMs', Infinity, RangeError],
+    ['fallbackPauseMs', 0, RangeError],
+    ['fallbackPauseMs', Infinity, RangeError],
+    ['fallbackPauseMs', '5', RangeError],
     ['detector', {}, TypeError],
     ['detector', null, TypeError],
     ['detector', { isRemoteRateLimit: () => true, retryAfter: 5 }, TypeError],
@@ -102,12 +105,25 @@ describe('resolveKeyOptions', () => {
   it('rejects unknown fields in a resolver result, including pacer-only ones', () => {
     expect(() => resolveKeyOptions(base, { maxConcurent: 2 }, 'api')).toThrow(
       new TypeError(
-        'Unknown option "maxConcurent" returned by keys() for key "api"; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, detector',
+        'Unknown option "maxConcurent" returned by keys() for key "api"; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, detector',
       ),
     );
     expect(() => resolveKeyOptions(base, { evictIdleAfterMs: 5 }, 'api')).toThrow(
       'Unknown option "evictIdleAfterMs" returned by keys()',
     );
+  });
+
+  it('requires pauseOnRetryAfter for fallbackPauseMs', () => {
+    expect(() => resolveKeyOptions({ ...base, fallbackPauseMs: 5 }, undefined, 'k')).toThrow(
+      'Invalid option "fallbackPauseMs" for key "k": expected pauseOnRetryAfter to be true when set, received 5',
+    );
+    expect(
+      resolveKeyOptions(
+        { ...base, fallbackPauseMs: 5, pauseOnRetryAfter: true, detector },
+        undefined,
+        'k',
+      ).fallbackPauseMs,
+    ).toBe(5);
   });
 
   it('rejects a resolver result that is not an object', () => {
@@ -128,7 +144,7 @@ describe('resolvePacerOptions', () => {
   it('rejects unknown options before checking values', () => {
     expect(() => resolvePacerOptions({ limt: 1, intervalMs: 1000 })).toThrow(
       new TypeError(
-        'Unknown option "limt" in Pacer options; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, detector, keys, evictIdleAfterMs',
+        'Unknown option "limt" in Pacer options; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, detector, keys, evictIdleAfterMs',
       ),
     );
     expect(() => resolvePacerOptions({ ...base, interval: 5 })).toThrow(

@@ -217,7 +217,7 @@ export class Lane {
 
   /** Run the detector on a settled call and apply any Retry-After pause. */
   #detect(outcome: Outcome, now: number): void {
-    const { detector, pauseOnRetryAfter, maxRetryAfterMs } = this.options;
+    const { detector, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs } = this.options;
     if (detector === undefined) return;
     // Only a literal `true` counts; JS detectors may return anything.
     let hit: unknown = false;
@@ -236,7 +236,10 @@ export class Lane {
       }
     }
     let pausedUntil: number | null = null;
-    const pauseMs = retryAfterMs === null ? 0 : Math.min(retryAfterMs, maxRetryAfterMs);
+    // A missing or invalid Retry-After falls back to fallbackPauseMs (if set);
+    // a valid 0 or past date still means "no pause".
+    const requestedMs = retryAfterMs ?? fallbackPauseMs ?? 0;
+    const pauseMs = Math.min(requestedMs, maxRetryAfterMs);
     if (pauseOnRetryAfter && pauseMs > 0 && !this.#disposed) {
       this.#blockedUntil = Math.max(this.#blockedUntil, now + pauseMs);
       pausedUntil = this.#toWall(this.#pauseEnd());

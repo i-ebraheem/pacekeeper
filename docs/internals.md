@@ -338,7 +338,8 @@ throw `TypeError`.
 
 Defaults: `maxConcurrent` and `maxQueueSize` `Infinity`, `overflow`
 `'reject'`, `pauseOnRetryAfter` `false`, `maxRetryAfterMs` 60 000,
-`evictIdleAfterMs` 60 000. `pauseOnRetryAfter: true` requires a `detector`.
+`evictIdleAfterMs` 60 000, `fallbackPauseMs` none. `pauseOnRetryAfter: true`
+requires a `detector`; `fallbackPauseMs` requires `pauseOnRetryAfter: true`.
 
 ### 5.8 `types.ts` (L1)
 
@@ -478,8 +479,10 @@ before it disappears (a bug the property tests found).
    `true` counts.
 3. `retryAfter(outcome)` inside `try`, resolved by `resolveRetryAfterMs`. A
    throw emits `error` and counts as "no delay".
-4. If `pauseOnRetryAfter`, the lane is not disposed, and
-   `min(delay, maxRetryAfterMs) > 0`: extend `blockedUntil`.
+4. The requested pause is the delay, or `fallbackPauseMs` when there is no
+   valid delay (`null`). A valid delay of 0 stays 0: the server said "no
+   wait". If `pauseOnRetryAfter`, the lane is not disposed, and
+   `min(requested, maxRetryAfterMs) > 0`: extend `blockedUntil`.
 5. Emit `remoteRateLimited` with the uncapped `retryAfterMs` and the
    wall-clock pause end (or `null`), then `#updatePauseState` (emits
    `paused`).

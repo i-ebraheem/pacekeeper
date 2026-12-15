@@ -21,6 +21,11 @@ export interface KeyOptions {
   pauseOnRetryAfter?: boolean | undefined;
   /** Upper bound for one `Retry-After` pause, in milliseconds. Default 60 000. */
   maxRetryAfterMs?: number | undefined;
+  /**
+   * Pause, in milliseconds, when a detected rate limit has no valid
+   * `Retry-After`. Requires `pauseOnRetryAfter`. Default: no pause.
+   */
+  fallbackPauseMs?: number | undefined;
   /** Recognizes the remote service's rate-limit responses. Default: none. */
   detector?: Detector | undefined;
 }
