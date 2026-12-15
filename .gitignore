@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+
+# build and test output
+dist/
+coverage/
+*.tgz
+*.tsbuildinfo
+
+# design review working files (drafts, reports, reference copies)
+review/
+
+# logs and local env
+*.log
+npm-debug.log*
+.env
+.env.*
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
