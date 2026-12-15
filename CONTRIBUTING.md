@@ -168,7 +168,10 @@ and messages all count as public.
 
 ## Releasing (maintainers)
 
-Releases are published from CI with npm trusted publishing and provenance.
+Releases are staged from CI with npm trusted publishing and provenance, and
+a maintainer approves them with 2FA. The trusted publisher on npmjs.com
+(this repository, `release.yml`) is allowed to stage only, never to publish
+directly.
 
 1. Make sure `main` is green.
 2. Move the `## [Unreleased]` entries in `CHANGELOG.md` under a new
@@ -177,12 +180,18 @@ Releases are published from CI with npm trusted publishing and provenance.
 4. Commit: `chore: release x.y.z`.
 5. Tag and push: `git tag vx.y.z && git push origin main vx.y.z`.
 6. `.github/workflows/release.yml` checks that the tag matches
-   `package.json`, runs every check, and runs `npm publish`.
+   `package.json`, runs every check, and runs `npm stage publish`.
+7. Approve the staged version on npmjs.com (**Staged Packages** tab →
+   **Approve**) or with `npm stage approve <stage-id>` (find the id with
+   `npm stage list @iebraheem/pacekeeper`). Approval asks for 2FA. The
+   version is public only after approval.
 
 The first release of a new package name must be published by hand
 (`npm publish --provenance=false`), because a trusted publisher can only be
 configured for a package that already exists on npm. After that, add this
-repository and `release.yml` as the package's trusted publisher on npmjs.com.
+repository and `release.yml` as the package's trusted publisher on npmjs.com,
+with only "npm stage publish" allowed. A new trusted publisher configuration
+expires unless a release from CI succeeds within 2 days.
 
 ## Reporting bugs
 
