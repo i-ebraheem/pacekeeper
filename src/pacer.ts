@@ -5,11 +5,13 @@ import { Lane } from './lane.js';
 import {
   resolveKeyOptions,
   resolvePacerOptions,
+  validateDisposeOptions,
   validateForMs,
   validateRunArgs,
   type ResolvedPacerOptions,
 } from './options.js';
 import type {
+  DisposeOptions,
   KeyHandle,
   PacerEvents,
   PacerOptions,
@@ -151,12 +153,18 @@ export class Pacer {
 
   /**
    * Reject every queued call with DisposedError, let running calls finish,
-   * and resolve once they settle. Returns the same promise on every call.
+   * and resolve once they settle. With `abortRunning`, also abort running
+   * calls' signals (this works on a dispose already in progress too).
+   * Returns the same promise on every call. Throws TypeError for bad options.
    */
-  dispose(): Promise<void> {
-    if (this.#disposePromise !== undefined) return this.#disposePromise;
+  dispose(options?: DisposeOptions): Promise<void> {
+    const abortRunning = validateDisposeOptions(options);
+    if (this.#disposePromise !== undefined) {
+      if (abortRunning) for (const lane of this.#lanes.values()) lane.abortRunning();
+      return this.#disposePromise;
+    }
     const lanes = [...this.#lanes.values()];
-    this.#disposePromise = Promise.all(lanes.map((lane) => lane.dispose())).then(() => {
+    this.#disposePromise = Promise.all(lanes.map((lane) => lane.dispose(abortRunning))).then(() => {
       this.#lanes.clear();
       const waiters = this.#idleWaiters;
       this.#idleWaiters = [];

@@ -30,7 +30,7 @@ export async function consumer(): Promise<number> {
   // `await using` needs Symbol.asyncDispose from the package's declarations.
   await using pacer = new Pacer(options);
   const other = new Pacer({ limit: 1, intervalMs: 1, detector: axiosDetector() });
-  await other.dispose();
+  await other.dispose({ abortRunning: true });
   try {
     const api = pacer.key('api.example.com');
     const length = api.wrap((text: string) => text.length, { priority: undefined });

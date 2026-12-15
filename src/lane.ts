@@ -31,8 +31,10 @@ interface Call {
   signal: AbortSignal | undefined;
   priority: number;
   timeoutMs: number | undefined;
-  /** Clears the timeout timer and listener of a running call. */
-  cleanup: (() => void) | undefined;
+  /** Aborts the signal `fn` received; set while the call runs. */
+  controller: AbortController | undefined;
+  /** The `timeoutMs` timer of a running call. */
+  timer: { handle: TimerHandle } | undefined;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
   queuedAt: number;
@@ -54,7 +56,10 @@ export class Lane {
   #queue = new PriorityQueue<Call>();
   /** Queued calls in arrival order (the first is the oldest), for stats. */
   #waiting = new Set<Call>();
-  /** One abort listener per distinct signal, shared by that signal's queued calls. */
+  /**
+   * One abort listener per distinct signal, shared by that signal's queued
+   * and running calls.
+   */
   #signals = new Map<AbortSignal, { calls: Set<Call>; onAbort: () => void }>();
   #window: StartWindow;
   #inFlight = 0;
@@ -133,7 +138,8 @@ export class Lane {
         signal,
         priority,
         timeoutMs,
-        cleanup: undefined,
+        controller: undefined,
+        timer: undefined,
         resolve: resolve as (value: unknown) => void,
         reject,
         queuedAt: now,
@@ -189,7 +195,7 @@ export class Lane {
   #start(call: Call, now: number): void {
     call.entry = undefined;
     this.#waiting.delete(call);
-    this.#detachSignal(call);
+    // The call stays attached to its signal: an abort now reaches its controller.
     call.startedAt = now;
     this.#window.record(now);
     this.#inFlight++;
@@ -216,35 +222,39 @@ export class Lane {
   }
 
   /**
-   * The signal `fn` receives: the caller's, or, with `timeoutMs`, one that
-   * also aborts with a TimeoutError when the time runs out.
+   * The signal `fn` receives. Each running call gets its own controller,
+   * aborted when the caller's signal aborts (its reason is forwarded), when
+   * `timeoutMs` runs out (TimeoutError), or by `dispose({ abortRunning })`
+   * (DisposedError).
    */
-  #runSignal(call: Call): AbortSignal | undefined {
-    const { timeoutMs, signal: outer } = call;
-    if (timeoutMs === undefined) return outer;
+  #runSignal(call: Call): AbortSignal {
     const controller = new AbortController();
-    const onOuterAbort = (): void => {
-      controller.abort(outer?.reason);
-    };
-    outer?.addEventListener('abort', onOuterAbort, { once: true });
-    // Unref'd: while fn waits on real I/O, that I/O keeps the process alive.
-    const handle = this.#clock.setTimer(
-      () => {
-        controller.abort(new TimeoutError(this.key, timeoutMs));
-      },
-      timeoutMs,
-      { ref: false },
-    );
-    call.cleanup = () => {
-      this.#clock.clearTimer(handle);
-      outer?.removeEventListener('abort', onOuterAbort);
-    };
+    call.controller = controller;
+    const { timeoutMs } = call;
+    if (timeoutMs !== undefined) {
+      // Unref'd: while fn waits on real I/O, that I/O keeps the process alive.
+      const handle = this.#clock.setTimer(
+        () => {
+          controller.abort(new TimeoutError(this.key, timeoutMs));
+        },
+        timeoutMs,
+        { ref: false },
+      );
+      call.timer = { handle };
+    }
     return controller.signal;
   }
 
+  /** Remove the timer and signal listener a running call holds. */
+  #releaseRunSignal(call: Call): void {
+    if (call.timer !== undefined) this.#clock.clearTimer(call.timer.handle);
+    call.timer = undefined;
+    call.controller = undefined;
+    this.#detachSignal(call);
+  }
+
   #finish(call: Call, result: 'fulfilled' | 'rejected', value: unknown): void {
-    call.cleanup?.();
-    call.cleanup = undefined;
+    this.#releaseRunSignal(call);
     const now = this.#clock.now();
     // Detect before settling, so a retry the caller makes at once finds the key paused.
     this.#detect(result === 'fulfilled' ? { ok: true, value } : { ok: false, error: value }, now);
@@ -378,7 +388,9 @@ export class Lane {
     this.#signals.delete(signal);
     const now = this.#clock.now();
     for (const call of [...record.calls]) {
-      this.#removeQueued(call, signal.reason, 'aborted', now);
+      // A running call has a controller: forward the abort to fn's signal.
+      if (call.controller !== undefined) call.controller.abort(signal.reason);
+      else this.#removeQueued(call, signal.reason, 'aborted', now);
     }
     this.#pump();
   }
@@ -468,8 +480,18 @@ export class Lane {
     return new Promise((resolve) => this.#idleWaiters.push(resolve));
   }
 
-  /** Reject queued calls, stop timers, and resolve once running calls settle. Idempotent. */
-  dispose(): Promise<void> {
+  /** Abort the signal of every running call with DisposedError. */
+  abortRunning(): void {
+    for (const call of [...this.#running]) call.controller?.abort(new DisposedError());
+  }
+
+  /**
+   * Reject queued calls, stop timers, and resolve once running calls settle.
+   * With `abortRunning`, also abort running calls' signals, even when a
+   * dispose is already in progress. Returns the same promise every time.
+   */
+  dispose(abortRunning = false): Promise<void> {
+    if (abortRunning) this.abortRunning();
     if (this.#disposePromise !== undefined) return this.#disposePromise;
     this.#disposed = true;
     this.#clearTimer();

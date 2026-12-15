@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { DisposedError, isPacekeeperError, Pacer } from '../src/index.js';
 import { deferred, flush } from './helpers/deferred.js';
@@ -327,5 +328,99 @@ describe('wrap()', () => {
     const fn = pacer.wrap(() => 1);
     await pacer.dispose();
     await expect(fn()).rejects.toBeInstanceOf(DisposedError);
+  });
+});
+
+describe('dispose({ abortRunning })', () => {
+  /** A task that settles when its signal aborts, recording the reason. */
+  function abortable(reasons: unknown[]) {
+    return ({ signal }: { signal: AbortSignal | undefined }) =>
+      new Promise<string>((resolve) => {
+        signal?.addEventListener('abort', () => {
+          reasons.push(signal.reason);
+          resolve('stopped');
+        });
+      });
+  }
+
+  it('aborts running calls with DisposedError and waits for them', async () => {
+    const { pacer } = makePacer({ limit: 5, intervalMs: 1000 });
+    const reasons: unknown[] = [];
+    const a = pacer.key('a').run(abortable(reasons));
+    const b = pacer.key('b').run(abortable(reasons));
+    await flush();
+    await pacer.dispose({ abortRunning: true });
+    await expect(Promise.all([a, b])).resolves.toEqual(['stopped', 'stopped']);
+    expect(reasons).toHaveLength(2);
+    expect(reasons.every((r) => isPacekeeperError(r, 'ERR_DISPOSED'))).toBe(true);
+  });
+
+  it('can be asked for after a plain dispose() is already waiting', async () => {
+    const { pacer } = makePacer({ limit: 5, intervalMs: 1000 });
+    const reasons: unknown[] = [];
+    const call = pacer.run(abortable(reasons));
+    await flush();
+    const first = pacer.dispose();
+    await flush();
+    expect(reasons).toEqual([]);
+    expect(pacer.dispose({ abortRunning: true })).toBe(first);
+    await first;
+    await expect(call).resolves.toBe('stopped');
+  });
+
+  it('leaves running calls alone without abortRunning', async () => {
+    const { pacer } = makePacer({ limit: 5, intervalMs: 1000 });
+    const gate = deferred<string>();
+    let signal: AbortSignal | undefined;
+    const call = pacer.run((ctx) => {
+      signal = ctx.signal;
+      return gate.promise;
+    });
+    await flush();
+    const disposed = pacer.dispose({ abortRunning: false });
+    await flush();
+    expect(signal?.aborted).toBe(false);
+    gate.resolve('done');
+    await disposed;
+    await expect(call).resolves.toBe('done');
+  });
+
+  it('validates its options', () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    expect(() => pacer.dispose(5 as never)).toThrow(
+      new TypeError('dispose(): expected options to be an object, received 5'),
+    );
+    expect(() => pacer.dispose({ abort: true } as never)).toThrow(
+      new TypeError('dispose(): unknown option "abort"; known options: abortRunning'),
+    );
+    expect(() => pacer.dispose({ abortRunning: 'yes' } as never)).toThrow(
+      new TypeError('dispose(): expected abortRunning to be a boolean, received "yes"'),
+    );
+    expect(() => pacer.dispose({ abortRunning: undefined })).not.toThrow();
+  });
+});
+
+describe('a caller signal shared by running calls', () => {
+  it('reaches every running call through one listener', async () => {
+    const { pacer } = makePacer({ limit: 10, intervalMs: 1000 });
+    const controller = new AbortController();
+    const aborted: boolean[] = [];
+    const calls = Array.from({ length: 5 }, () =>
+      pacer.run(
+        ({ signal }) =>
+          new Promise<void>((resolve) => {
+            signal?.addEventListener('abort', () => {
+              aborted.push(true);
+              resolve();
+            });
+          }),
+        { signal: controller.signal },
+      ),
+    );
+    await flush();
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1);
+    controller.abort();
+    await Promise.all(calls);
+    expect(aborted).toHaveLength(5);
   });
 });

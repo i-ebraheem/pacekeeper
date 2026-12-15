@@ -2,7 +2,11 @@ import type { Detector, Outcome } from './detect.js';
 
 export type { Detector, Outcome };
 
-/** The function a caller wants paced. It receives the call's `AbortSignal`, if any. */
+/**
+ * The function a caller wants paced. `signal` is aborted when the caller's
+ * signal aborts, when `timeoutMs` runs out, or by `dispose({ abortRunning })`.
+ * It is always set; the type keeps `undefined` for compatibility.
+ */
 export type RunFn<T> = (ctx: { signal: AbortSignal | undefined }) => T | PromiseLike<T>;
 
 /** Limits and behaviour for one key. */
@@ -61,6 +65,15 @@ export interface RunOptions {
  * wrapped function never receives the signal a timeout would abort.
  */
 export type WrapOptions = Omit<RunOptions, 'timeoutMs'>;
+
+export interface DisposeOptions {
+  /**
+   * Also abort the signal of every running call, with a `DisposedError` as
+   * the reason. `fn` decides what to do; `dispose()` still waits for running
+   * calls to settle. Default false.
+   */
+  abortRunning?: boolean | undefined;
+}
 
 /** A function whose every call goes through `run()`. */
 export type WrappedFn<A extends unknown[], T> = (...args: A) => Promise<T>;

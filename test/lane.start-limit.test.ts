@@ -115,11 +115,31 @@ describe('Lane: start limit', () => {
     await expect(p).resolves.toBe('x');
   });
 
-  it('passes the signal to fn', async () => {
-    const { lane } = makeLane({ limit: 1, intervalMs: 10 });
-    const signal = new AbortController().signal;
-    const seen = await lane.run(({ signal: s }) => s, signal, 0);
-    expect(seen).toBe(signal);
+  it('passes fn a signal that follows the caller signal, or its own when there is none', async () => {
+    const { lane } = makeLane({ limit: 5, intervalMs: 10 });
+    const controller = new AbortController();
+    const gate = deferred();
+    let seen: AbortSignal | undefined;
+    const call = lane.run(
+      async ({ signal: s }) => {
+        seen = s;
+        await gate.promise;
+        return s?.reason as unknown;
+      },
+      controller.signal,
+      0,
+    );
+    await flush();
+    expect(seen).toBeInstanceOf(AbortSignal);
+    expect(seen?.aborted).toBe(false);
+    const reason = new Error('stop');
+    controller.abort(reason);
+    expect(seen?.aborted).toBe(true);
+    gate.resolve();
+    await expect(call).resolves.toBe(reason);
+    const own = await lane.run(({ signal: s }) => s, undefined, 0);
+    expect(own).toBeInstanceOf(AbortSignal);
+    expect(own?.aborted).toBe(false);
   });
 
   it('adopts a thenable result', async () => {

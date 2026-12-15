@@ -299,3 +299,25 @@ export function validateForMs(options: unknown, key: string): number {
   }
   return forMs;
 }
+
+/** Validate `dispose(options)` and return `abortRunning`. Throws TypeError. */
+export function validateDisposeOptions(options: unknown): boolean {
+  if (options === undefined) return false;
+  if (typeof options !== 'object' || options === null) {
+    throw new TypeError(`dispose(): expected options to be an object, received ${show(options)}`);
+  }
+  const known = ['abortRunning'];
+  const unknown = findUnknown(options, known);
+  if (unknown !== undefined) {
+    throw new TypeError(
+      `dispose(): unknown option ${JSON.stringify(unknown)}; ${knownList(known)}`,
+    );
+  }
+  const abortRunning = (options as { abortRunning?: unknown }).abortRunning ?? false;
+  if (typeof abortRunning !== 'boolean') {
+    throw new TypeError(
+      `dispose(): expected abortRunning to be a boolean, received ${show(abortRunning)}`,
+    );
+  }
+  return abortRunning;
+}

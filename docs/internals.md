@@ -424,12 +424,13 @@ change.
 
 - `#start` detaches the call from its signal (aborting a running call does
   nothing to the lane), records the start, emits `started`, then defers `fn`.
-- **`timeoutMs`.** `#runSignal` builds the signal `fn` receives. Without
-  `timeoutMs` it is the caller's signal, unchanged. With it, it is a new
-  `AbortController`'s signal, aborted by an **unref'd** clock timer (reason
-  `TimeoutError`) or by the caller's signal (its reason, forwarded). The
-  timer and the forwarding listener are removed in `#finish` through
-  `call.cleanup`. Waiting time in the queue does not count.
+- **The signal `fn` receives.** `#runSignal` gives every running call its
+  own `AbortController` (`call.controller`), so the lane can abort a running
+  call whatever the caller passed. It is aborted by the caller's signal
+  (forwarded by `#onAbort`), by `timeoutMs` through an **unref'd** clock timer
+  (reason `TimeoutError`; queue time does not count), or by `abortRunning()`
+  (reason `DisposedError`). `#finish` calls `#releaseRunSignal`, which clears
+  the timer and detaches the call from its caller signal.
 - `#finish` runs in this order: **detect → settle caller → decrement
   `inFlight` → emit `done` → `#checkDisposed` → `#pump`**. Detection comes
   first so a caller that retries as soon as its promise rejects already finds
@@ -447,11 +448,15 @@ handles it).
 #### Abort handling
 
 `#attachSignal` adds the call to its signal's set, adding one
-`{ once: true }` listener the first time a signal is seen. `#detachSignal`
-removes the call, and removes the listener when the set becomes empty.
-`#onAbort` removes every queued call of that signal (each rejects with
-`signal.reason`) and pumps. 10 000 queued calls on one signal add exactly one
-listener (tested with `getEventListeners`).
+`{ once: true }` listener the first time a signal is seen. A call stays in
+the set while it is queued **and** while it runs; `#detachSignal` (from
+`#removeQueued` or, through `#releaseRunSignal`, from `#finish`) removes it,
+and removes the listener when the set becomes empty. `#onAbort` handles each
+call of that signal: a queued call is removed (it rejects with
+`signal.reason`); a running call has a `controller`, which is aborted with
+the same reason so `fn` sees it. Then it pumps. 10 000 calls on one signal,
+queued or running, add exactly one listener (tested with
+`getEventListeners`).
 
 #### Pauses
 
@@ -517,6 +522,10 @@ first family present decides; remaining must be exactly `0`.
 - `#checkIdle` emits `idle` only on the busy → idle transition and resolves
   `onIdle()` waiters.
 - `clearQueue()` removes every queued call with `ClearedError`, then pumps.
+- `abortRunning()` aborts every running call's `controller` with
+  `DisposedError`. `dispose(abortRunning)` calls it first, every time it is
+  asked, so `dispose({ abortRunning: true })` works on a dispose that is
+  already waiting.
 - `dispose()` is idempotent (returns `#disposePromise`). It sets `#disposed`,
   clears the timer, removes queued calls with `DisposedError`, and creates a
   promise that `#checkDisposed` resolves once `inFlight` reaches 0. After

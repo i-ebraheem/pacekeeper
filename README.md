@@ -118,8 +118,10 @@ controller.abort();
 ```
 
 - Aborting a **queued** call removes it; it rejects with `signal.reason` and
-  counts as no start. Aborting a **running** call does not stop it: `fn`
-  receives the signal and decides what to do.
+  counts as no start. Aborting a **running** call does not stop it: the
+  signal `fn` receives aborts with the same reason, and `fn` decides what to
+  do. `fn` always receives a signal, even when you pass none; it is the
+  pacer's own, which follows yours.
 - `timeoutMs` aborts the signal `fn` receives that many milliseconds after the
   call **starts** (queue time does not count), with a `TimeoutError` as the
   reason. `fetch` and axios then reject with that error. A `fn` that ignores
@@ -298,19 +300,31 @@ finish, resolves once they settle, and leaves no timers. Calling it again
 returns the same promise. Afterwards `run()` rejects with `DisposedError` and
 `key()` throws it.
 
+To make shutdown take a bounded time, ask running calls to stop:
+
+```ts
+await pacer.dispose({ abortRunning: true });
+```
+
+This aborts the signal of every running call with a `DisposedError` as the
+reason; `fetch` and axios then reject. `dispose()` still waits for the calls
+to settle, so a `fn` that ignores its signal still delays it. You can pass
+`abortRunning: true` on a later call too, for example after a plain
+`dispose()` has waited too long.
+
 A timer keeps a Node process alive only while calls are queued and waiting for
 a known time (the start window or a pause end). An idle pacer never keeps the
 process alive.
 
 ## Errors
 
-| Class            | `code`           | When                                           |
-| ---------------- | ---------------- | ---------------------------------------------- |
-| `QueueFullError` | `ERR_QUEUE_FULL` | the queue is full and the new call is rejected |
-| `DroppedError`   | `ERR_DROPPED`    | a queued call is removed by `drop-oldest`      |
-| `ClearedError`   | `ERR_CLEARED`    | a queued call is removed by `clearQueue()`     |
-| `DisposedError`  | `ERR_DISPOSED`   | the pacer is or becomes disposed               |
-| `TimeoutError`   | `ERR_TIMEOUT`    | the abort reason when `timeoutMs` runs out     |
+| Class            | `code`           | When                                                                        |
+| ---------------- | ---------------- | --------------------------------------------------------------------------- |
+| `QueueFullError` | `ERR_QUEUE_FULL` | the queue is full and the new call is rejected                              |
+| `DroppedError`   | `ERR_DROPPED`    | a queued call is removed by `drop-oldest`                                   |
+| `ClearedError`   | `ERR_CLEARED`    | a queued call is removed by `clearQueue()`                                  |
+| `DisposedError`  | `ERR_DISPOSED`   | the pacer is or becomes disposed; also the abort reason with `abortRunning` |
+| `TimeoutError`   | `ERR_TIMEOUT`    | the abort reason when `timeoutMs` runs out                                  |
 
 All extend `PacekeeperError`. Use `isPacekeeperError(err, 'ERR_QUEUE_FULL')`
 rather than `instanceof`: an app can load both the ES module and CommonJS

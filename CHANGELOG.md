@@ -7,6 +7,21 @@ versions may contain breaking changes; they are listed here.
 
 ## [Unreleased]
 
+### Added
+
+- `dispose({ abortRunning: true })`: aborts the signal of every running call
+  with a `DisposedError`, so shutdown can take a bounded time. It also works
+  on a `dispose()` already in progress. Exported type `DisposeOptions`.
+
+### Changed
+
+- `fn` always receives a signal, even when `run()` was given none. It is no
+  longer the caller's signal object itself but the pacer's own, which aborts
+  when the caller's signal does (with the same reason), on `timeoutMs`, and
+  on `dispose({ abortRunning: true })`.
+- A caller signal shared by many running calls now adds one listener per key,
+  not one per call with `timeoutMs`.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

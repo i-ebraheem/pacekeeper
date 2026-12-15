@@ -79,22 +79,14 @@ describe('Lane: timeoutMs', () => {
     expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 
-  it('uses an unref timer, and passes the caller signal unchanged without timeoutMs', async () => {
+  it('uses an unref timer only for calls with timeoutMs', async () => {
     const { lane, clock } = makeLane({ limit: 5, intervalMs: 1000 });
     const gate = deferred();
-    const controller = new AbortController();
-    let received: AbortSignal | undefined;
-    void lane.run(
-      ({ signal }) => {
-        received = signal;
-        return gate.promise;
-      },
-      controller.signal,
-      0,
-    );
+    void lane.run(() => gate.promise, undefined, 0);
+    await flush();
+    expect(clock.pendingTimers()).toBe(0);
     void lane.run(() => gate.promise, undefined, 0, 1000);
     await flush();
-    expect(received).toBe(controller.signal);
     expect(clock.refTimers()).toBe(0);
     expect(clock.pendingTimers()).toBe(1);
     gate.resolve();
