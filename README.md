@@ -301,6 +301,11 @@ copies of this package, and `instanceof` fails across them. Aborts reject with
 - **limiter** is a token bucket: it enforces an average rate, and its bursts
   can break a server's rolling limit.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, workflow and release steps,
+and [docs/internals.md](docs/internals.md) for how the code works.
+
 ## License
 
 MIT
