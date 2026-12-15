@@ -7,6 +7,8 @@ versions may contain breaking changes; they are listed here.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - `Pacer` with a rolling start window (`limit` per `intervalMs`) and an
@@ -24,3 +26,6 @@ versions may contain breaking changes; they are listed here.
 - Typed events, `stats()`, `onIdle()`, `clearQueue()` and `dispose()` (also
   `Symbol.asyncDispose`).
 - Error classes with stable `code`s and `isPacekeeperError()`.
+
+[Unreleased]: https://github.com/EbraheemTammam/pacekeeper/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/EbraheemTammam/pacekeeper/releases/tag/v0.1.0
