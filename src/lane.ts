@@ -1,4 +1,5 @@
 import type { Clock, TimerHandle } from './clock.js';
+import { DroppedError, QueueFullError } from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
 import type { CallResult, PacerEvents, RunFn } from './types.js';
@@ -41,6 +42,8 @@ export class Lane {
   #evictable: boolean;
 
   #queue = new PriorityQueue<Call>();
+  /** One abort listener per distinct signal, shared by that signal's queued calls. */
+  #signals = new Map<AbortSignal, { calls: Set<Call>; onAbort: () => void }>();
   #window: StartWindow;
   #inFlight = 0;
   /** Running calls in start order. */
@@ -75,7 +78,17 @@ export class Lane {
   /** Queue `fn`. Arguments must already be validated. Never throws. */
   run<T>(fn: RunFn<T>, signal: AbortSignal | undefined, priority: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      if (signal?.aborted === true) {
+        // Aborts reject with the signal's reason unchanged, whatever it is.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+        reject(signal.reason);
+        return;
+      }
       const now = this.#clock.now();
+      if (!this.#hasRoomFor(priority, now)) {
+        reject(new QueueFullError(this.key, this.options.maxQueueSize));
+        return;
+      }
       const call: Call = {
         fn,
         signal,
@@ -88,10 +101,80 @@ export class Lane {
         entry: undefined,
       };
       call.entry = this.#queue.push(call, priority);
+      this.#attachSignal(call);
       this.#busy = true;
       this.#emit('queued', { key: this.key, priority, queued: this.#queue.size });
       this.#pump();
     });
+  }
+
+  /**
+   * Make room for a new call of `priority`, dropping one queued call if the
+   * overflow policy allows. Returns false when the new call must be rejected.
+   */
+  #hasRoomFor(priority: number, now: number): boolean {
+    const { maxQueueSize, overflow } = this.options;
+    if (this.#queue.size < maxQueueSize) return true;
+    // An empty queue that can start the call at once never needs room.
+    if (this.#queue.size === 0) return this.#canStart(now);
+    const lowest = this.#queue.lowestPriority();
+    if (overflow === 'reject' || lowest === undefined || priority < lowest) return false;
+    const dropped = this.#queue.dropOldestLowest();
+    if (dropped !== undefined) {
+      this.#removeQueued(dropped.value, new DroppedError(this.key), 'dropped', now);
+    }
+    return true;
+  }
+
+  #canStart(now: number): boolean {
+    return this.#inFlight < this.options.maxConcurrent && this.#window.nextAllowedAt(now) <= now;
+  }
+
+  /** Reject a call that has not started and emit its `done`. */
+  #removeQueued(call: Call, reason: unknown, result: CallResult, now: number): void {
+    if (call.entry !== undefined) this.#queue.remove(call.entry);
+    call.entry = undefined;
+    this.#detachSignal(call);
+    this.#settle(call, result, reason);
+    this.#emit('done', { key: this.key, result, waitMs: now - call.queuedAt, runMs: null });
+  }
+
+  #attachSignal(call: Call): void {
+    const { signal } = call;
+    if (signal === undefined) return;
+    let record = this.#signals.get(signal);
+    if (record === undefined) {
+      const onAbort = (): void => {
+        this.#onAbort(signal);
+      };
+      record = { calls: new Set(), onAbort };
+      this.#signals.set(signal, record);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    record.calls.add(call);
+  }
+
+  #detachSignal(call: Call): void {
+    const { signal } = call;
+    if (signal === undefined) return;
+    const record = this.#signals.get(signal);
+    if (record === undefined) return;
+    record.calls.delete(call);
+    if (record.calls.size === 0) {
+      this.#signals.delete(signal);
+      signal.removeEventListener('abort', record.onAbort);
+    }
+  }
+
+  #onAbort(signal: AbortSignal): void {
+    const record = this.#signals.get(signal);
+    if (record === undefined) return;
+    this.#signals.delete(signal);
+    const now = this.#clock.now();
+    for (const call of [...record.calls]) {
+      this.#removeQueued(call, signal.reason, 'aborted', now);
+    }
+    this.#pump();
   }
 
   #pump(): void {
@@ -122,6 +205,7 @@ export class Lane {
 
   #start(call: Call, now: number): void {
     call.entry = undefined;
+    this.#detachSignal(call);
     call.startedAt = now;
     this.#window.record(now);
     this.#inFlight++;
