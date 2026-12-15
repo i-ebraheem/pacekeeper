@@ -1,5 +1,5 @@
 import type { Detector } from './detect.js';
-import type { KeyOptions, PacerOptions, RunOptions } from './types.js';
+import type { KeyOptions, RunOptions } from './types.js';
 
 export interface ResolvedKeyOptions {
   limit: number;
@@ -136,7 +136,8 @@ export function resolveKeyOptions(
 }
 
 export interface ResolvedPacerOptions {
-  base: PacerOptions;
+  /** A copy of the key fields, so later changes to the caller's object have no effect. */
+  base: Partial<KeyOptions>;
   keys: ((key: string) => unknown) | undefined;
   evictIdleAfterMs: number;
 }
@@ -146,13 +147,15 @@ export function resolvePacerOptions(options: unknown): ResolvedPacerOptions {
   if (typeof options !== 'object' || options === null) {
     throw new TypeError(`Pacer options must be an object, received ${show(options)}`);
   }
-  const base = options as PacerOptions;
+  const input = options as Record<string, unknown>;
+  const base: Record<string, unknown> = {};
+  for (const field of KEY_FIELDS) base[field] = input[field];
   resolveKeyOptions(base, undefined, undefined);
-  const keys: unknown = base.keys;
+  const keys: unknown = input['keys'];
   if (keys !== undefined && typeof keys !== 'function') {
     fail(TypeError, 'keys', undefined, 'a function or undefined', keys);
   }
-  const evict: unknown = base.evictIdleAfterMs ?? DEFAULT_EVICT_IDLE_AFTER_MS;
+  const evict: unknown = input['evictIdleAfterMs'] ?? DEFAULT_EVICT_IDLE_AFTER_MS;
   if (!isNum(evict) || Number.isNaN(evict) || evict < 0 || evict === -Infinity) {
     fail(RangeError, 'evictIdleAfterMs', undefined, 'a number >= 0 or Infinity', evict);
   }

@@ -9,6 +9,35 @@ describe('Pacer', () => {
     expect(() => new Pacer(undefined as never)).toThrow(TypeError);
   });
 
+  it('copies options, so changing the object later has no effect', async () => {
+    const options = { limit: 1, intervalMs: 1000, maxConcurrent: 1 };
+    const { pacer } = makePacer(options);
+    options.limit = 0;
+    options.maxConcurrent = 5;
+    const gate = deferred();
+    void pacer.key('a').run(() => gate.promise);
+    void pacer.key('a').run(() => undefined);
+    await flush();
+    expect(pacer.key('a').stats()).toMatchObject({ inFlight: 1, queued: 1 });
+    gate.resolve();
+  });
+
+  it('treats options set to undefined as not given', async () => {
+    const { pacer } = makePacer({
+      limit: 1,
+      intervalMs: 1000,
+      maxConcurrent: undefined,
+      maxQueueSize: undefined,
+      overflow: undefined,
+      pauseOnRetryAfter: undefined,
+      maxRetryAfterMs: undefined,
+      detector: undefined,
+      keys: undefined,
+      evictIdleAfterMs: undefined,
+    });
+    await expect(pacer.run(() => 1, { signal: undefined, priority: undefined })).resolves.toBe(1);
+  });
+
   it('works with the system clock', async () => {
     const pacer = new Pacer({ limit: 2, intervalMs: 50 });
     const t0 = performance.now();
