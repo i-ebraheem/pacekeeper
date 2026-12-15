@@ -73,13 +73,16 @@
     "test:coverage": "vitest run --coverage",
     "build": "tsdown",
     "check:package": "publint --strict && attw --pack . --profile node16",
-    "prepublishOnly": "npm run build && npm run check:package"
+    "prepublishOnly": "npm run build && npm run check:package",
+    "smoke": "npm run build && node scripts/smoke/run.mjs",
+    "check:browser": "npm run build && node scripts/check-browser.mjs"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.6",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^5.1.2",
+    "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "fast-check": "^4.11.0",
     "prettier": "^3.10.3",
