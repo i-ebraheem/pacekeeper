@@ -1,0 +1,238 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DisposedError, isPacekeeperError, Pacer } from '../src/index.js';
+import { deferred, flush } from './helpers/deferred.js';
+import { makePacer } from './helpers/pacer.js';
+
+describe('Pacer', () => {
+  it('validates options in the constructor', () => {
+    expect(() => new Pacer({ limit: 0, intervalMs: 1 })).toThrow(RangeError);
+    expect(() => new Pacer(undefined as never)).toThrow(TypeError);
+  });
+
+  it('works with the system clock', async () => {
+    const pacer = new Pacer({ limit: 2, intervalMs: 50 });
+    const t0 = performance.now();
+    const results = await Promise.all([1, 2, 3].map((n) => pacer.run(() => n)));
+    expect(results).toEqual([1, 2, 3]);
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(45);
+    await pacer.dispose();
+  });
+
+  it('pacer.run uses the key ""', async () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    const gate = deferred();
+    void pacer.run(() => gate.promise);
+    await flush();
+    expect(pacer.stats()).toMatchObject([{ key: '', inFlight: 1 }]);
+    expect(pacer.key('').stats().inFlight).toBe(1);
+    gate.resolve();
+  });
+
+  it('keys are independent', async () => {
+    const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+    const started: string[] = [];
+    const a = pacer.key('a');
+    const b = pacer.key('b');
+    void a.run(() => started.push('a1'));
+    void a.run(() => started.push('a2'));
+    void b.run(() => started.push('b1'));
+    await flush();
+    expect(started).toEqual(['a1', 'b1']);
+    await clock.advance(1000);
+    expect(started).toEqual(['a1', 'b1', 'a2']);
+  });
+
+  it('applies and validates resolver overrides once per lane', async () => {
+    const keys = vi.fn((key: string) =>
+      key === 'slow' ? { limit: 1, maxConcurrent: 1 } : undefined,
+    );
+    const { pacer } = makePacer({ limit: 10, intervalMs: 1000, keys });
+    const gate = deferred();
+    void pacer.key('slow').run(() => gate.promise);
+    void pacer.key('slow').run(() => 1);
+    for (let i = 0; i < 3; i++) void pacer.key('fast').run(() => gate.promise);
+    await flush();
+    expect(pacer.key('slow').stats()).toMatchObject({ inFlight: 1, queued: 1 });
+    expect(pacer.key('fast').stats()).toMatchObject({ inFlight: 3, queued: 0 });
+    expect(keys.mock.calls.map((c) => c[0])).toEqual(['slow', 'fast']);
+    gate.resolve();
+  });
+
+  it('calls the resolver for the default key too', async () => {
+    const keys = vi.fn(() => undefined);
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000, keys });
+    await pacer.run(() => 1);
+    expect(keys).toHaveBeenCalledWith('');
+  });
+
+  it('a throwing or invalid resolver makes run() reject, never throw', async () => {
+    const boom = new Error('resolver');
+    const { pacer } = makePacer({
+      limit: 1,
+      intervalMs: 1000,
+      keys: (key) => {
+        if (key === 'throws') throw boom;
+        if (key === 'bad') return { limit: -1 };
+        return undefined;
+      },
+    });
+    await expect(pacer.key('throws').run(() => 1)).rejects.toBe(boom);
+    await expect(pacer.key('bad').run(() => 1)).rejects.toThrow(
+      'Invalid option "limit" for key "bad"',
+    );
+    expect(() => {
+      pacer.key('throws').pause({ forMs: 10 });
+    }).toThrow(boom);
+    expect(pacer.stats()).toEqual([]);
+  });
+
+  it('run() reports problems as rejections in precedence order', async () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000, maxQueueSize: 0 });
+    await expect(pacer.run('nope' as never)).rejects.toThrow(TypeError);
+    await expect(pacer.run(() => 1, { priority: 0.5 })).rejects.toThrow(RangeError);
+    const controller = new AbortController();
+    controller.abort('reason');
+    await expect(pacer.run(() => 1, { signal: controller.signal })).rejects.toBe('reason');
+    await pacer.run(() => 1);
+    await expect(pacer.run(() => 1)).rejects.toMatchObject({ code: 'ERR_QUEUE_FULL' });
+    await pacer.dispose();
+    await expect(pacer.run('nope' as never)).rejects.toThrow(TypeError);
+    await expect(pacer.run(() => 1)).rejects.toBeInstanceOf(DisposedError);
+  });
+
+  it('stats() and onIdle() on an unknown key create no lane', async () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    const handle = pacer.key('ghost');
+    expect(handle.stats()).toMatchObject({ key: 'ghost', queued: 0, inFlight: 0 });
+    await handle.onIdle();
+    handle.resume();
+    handle.clearPause();
+    handle.clearQueue();
+    expect(pacer.stats()).toEqual([]);
+  });
+
+  it('key() rejects non-strings', () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    expect(() => pacer.key(5 as never)).toThrow(TypeError);
+  });
+
+  it('pause() validates forMs and resume()/clearPause() work through handles', async () => {
+    const { pacer, clock } = makePacer({ limit: 5, intervalMs: 1000 });
+    const handle = pacer.key('k');
+    expect(() => {
+      handle.pause({ forMs: 0 });
+    }).toThrow(RangeError);
+    handle.pause({ forMs: 1000 });
+    expect(handle.stats()).toMatchObject({ paused: true, pauseReason: 'manual' });
+    const started: number[] = [];
+    void handle.run(() => started.push(clock.now()));
+    handle.resume();
+    await flush();
+    expect(started).toEqual([0]);
+    handle.clearPause();
+  });
+
+  it('clearQueue() clears every key', async () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    void pacer.key('a').run(() => 1);
+    const qa = pacer.key('a').run(() => 2);
+    void pacer.key('b').run(() => 1);
+    const qb = pacer.key('b').run(() => 2);
+    pacer.clearQueue();
+    await expect(qa).rejects.toMatchObject({ code: 'ERR_CLEARED' });
+    await expect(qb).rejects.toMatchObject({ code: 'ERR_CLEARED' });
+  });
+
+  it('onIdle() resolves when no key has queued or running calls', async () => {
+    const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+    await pacer.onIdle();
+    void pacer.key('a').run(() => 1);
+    void pacer.key('a').run(() => 2);
+    const gate = deferred();
+    void pacer.key('b').run(() => gate.promise);
+    let idle = false;
+    void pacer.onIdle().then(() => {
+      idle = true;
+    });
+    await clock.advance(1000);
+    expect(idle).toBe(false);
+    gate.resolve();
+    await flush();
+    expect(idle).toBe(true);
+  });
+
+  it('events carry keys and a throwing listener is reported as error', async () => {
+    const { pacer, events } = makePacer({ limit: 1, intervalMs: 1000 });
+    const boom = new Error('listener');
+    pacer.on('started', () => {
+      throw boom;
+    });
+    const stop = pacer.on('error', () => {
+      throw new Error('error listener fails too');
+    });
+    await expect(pacer.key('x').run(() => 'ok')).resolves.toBe('ok');
+    stop();
+    const errors = events.filter((e) => e.event === 'error');
+    expect(errors).toEqual([
+      { event: 'error', payload: { key: 'x', error: boom, source: 'listener' } },
+    ]);
+    const listener = vi.fn();
+    pacer.on('queued', listener);
+    pacer.off('queued', listener);
+    await pacer.run(() => 1);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  describe('dispose', () => {
+    it('rejects queued calls, waits for running ones, and is idempotent', async () => {
+      const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+      const gate = deferred<string>();
+      const handle = pacer.key('a');
+      const running = handle.run(() => gate.promise);
+      const queued = handle.run(() => 'never');
+      await flush();
+      const first = pacer.dispose();
+      expect(pacer.dispose()).toBe(first);
+      await expect(queued).rejects.toMatchObject({ code: 'ERR_DISPOSED' });
+      let done = false;
+      void first.then(() => {
+        done = true;
+      });
+      await flush();
+      expect(done).toBe(false);
+      gate.resolve('ok');
+      await expect(running).resolves.toBe('ok');
+      await first;
+      expect(clock.pendingTimers()).toBe(0);
+    });
+
+    it('defines behaviour of key() and existing handles afterwards', async () => {
+      const { pacer, clock, events } = makePacer({ limit: 1, intervalMs: 1000 });
+      const handle = pacer.key('a');
+      await handle.run(() => 1);
+      await pacer.dispose();
+      expect(() => pacer.key('b')).toThrow(DisposedError);
+      const error: unknown = await handle.run(() => 1).catch((e: unknown) => e);
+      expect(isPacekeeperError(error, 'ERR_DISPOSED')).toBe(true);
+      const before = events.length;
+      handle.pause({ forMs: 0 }); // ignored, not even validated
+      handle.resume();
+      handle.clearPause();
+      handle.clearQueue();
+      expect(events.length).toBe(before);
+      expect(handle.stats()).toMatchObject({ queued: 0, inFlight: 0 });
+      expect(pacer.stats()).toEqual([]);
+      await handle.onIdle();
+      await pacer.onIdle();
+      expect(clock.pendingTimers()).toBe(0);
+    });
+
+    it('supports await using when Symbol.asyncDispose exists', async () => {
+      const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+      expect(typeof pacer[Symbol.asyncDispose]).toBe('function');
+      await pacer[Symbol.asyncDispose]();
+      await expect(pacer.run(() => 1)).rejects.toBeInstanceOf(DisposedError);
+      expect(Object.keys(pacer)).not.toContain('undefined');
+    });
+  });
+});

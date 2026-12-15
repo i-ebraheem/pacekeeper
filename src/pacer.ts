@@ -1,0 +1,210 @@
+import { systemClock, type Clock } from './clock.js';
+import { Emitter, type Listener } from './emitter.js';
+import { DisposedError } from './errors.js';
+import { Lane } from './lane.js';
+import {
+  resolveKeyOptions,
+  resolvePacerOptions,
+  validateForMs,
+  validateRunArgs,
+  type ResolvedPacerOptions,
+} from './options.js';
+import type {
+  KeyHandle,
+  PacerEvents,
+  PacerOptions,
+  PacerStats,
+  RunFn,
+  RunOptions,
+} from './types.js';
+
+/** Key used by `pacer.run()`. */
+const DEFAULT_KEY = '';
+
+function emptyStats(key: string): PacerStats {
+  return {
+    key,
+    queued: 0,
+    inFlight: 0,
+    startsInWindow: 0,
+    paused: false,
+    pauseReason: null,
+    pausedUntil: null,
+    oldestWaitMs: 0,
+    longestRunningMs: 0,
+  };
+}
+
+// Set by createPacer() for the duration of one constructor call. Internal.
+let injectedClock: Clock | undefined;
+
+/**
+ * Paces outgoing calls per key: at most `limit` starts in any `intervalMs`
+ * window and at most `maxConcurrent` running calls.
+ */
+export class Pacer {
+  #clock: Clock;
+  #options: ResolvedPacerOptions;
+  #lanes = new Map<string, Lane>();
+  #emitter: Emitter<PacerEvents>;
+  #idleWaiters: (() => void)[] = [];
+  #disposePromise: Promise<void> | undefined;
+
+  declare readonly [Symbol.asyncDispose]: () => Promise<void>;
+
+  constructor(options: PacerOptions) {
+    this.#options = resolvePacerOptions(options);
+    this.#clock = injectedClock ?? systemClock;
+    this.#emitter = new Emitter<PacerEvents>((error, event, payload) => {
+      if (event === 'error') return; // an error listener's own error is dropped
+      const { key } = payload as { key: string };
+      this.#emitter.emit('error', { key, error, source: 'listener' });
+    });
+    // Only define the disposer where the runtime has the symbol, so no
+    // property named "undefined" is ever created.
+    if (typeof Symbol.asyncDispose === 'symbol') {
+      Object.defineProperty(this, Symbol.asyncDispose, {
+        value: () => this.dispose(),
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
+  /** Run `fn` on the default key `''`. Never throws; always returns a promise. */
+  run<T>(fn: RunFn<T>, options?: RunOptions): Promise<T> {
+    return this.#run(DEFAULT_KEY, fn, options);
+  }
+
+  /** A handle for `key`. Throws TypeError for a non-string, DisposedError after dispose(). */
+  key(key: string): KeyHandle {
+    if (typeof key !== 'string') {
+      throw new TypeError(`key() expects a string, received ${typeof key}`);
+    }
+    if (this.#disposePromise !== undefined) throw new DisposedError();
+    return {
+      key,
+      run: <T>(fn: RunFn<T>, options?: RunOptions): Promise<T> => this.#run(key, fn, options),
+      stats: () => this.#lanes.get(key)?.stats() ?? emptyStats(key),
+      onIdle: () => this.#disposePromise ?? this.#lanes.get(key)?.onIdle() ?? Promise.resolve(),
+      pause: (options: { forMs: number }) => {
+        if (this.#disposePromise !== undefined) return;
+        const forMs = validateForMs(options, key);
+        this.#laneFor(key).pause(forMs);
+      },
+      resume: () => {
+        this.#lanes.get(key)?.resume();
+      },
+      clearPause: () => {
+        this.#lanes.get(key)?.clearPause();
+      },
+      clearQueue: () => {
+        this.#lanes.get(key)?.clearQueue();
+      },
+    };
+  }
+
+  /** Subscribe to an event. Returns an unsubscribe function. */
+  on<E extends keyof PacerEvents>(event: E, listener: Listener<PacerEvents[E]>): () => void {
+    return this.#emitter.on(event, listener);
+  }
+
+  off<E extends keyof PacerEvents>(event: E, listener: Listener<PacerEvents[E]>): void {
+    this.#emitter.off(event, listener);
+  }
+
+  /** One entry per key that currently has state. */
+  stats(): PacerStats[] {
+    if (this.#disposePromise !== undefined) return [];
+    return [...this.#lanes.values()].map((lane) => lane.stats());
+  }
+
+  /** Reject queued calls on every key with ClearedError. */
+  clearQueue(): void {
+    for (const lane of [...this.#lanes.values()]) lane.clearQueue();
+  }
+
+  /** Resolves when no key has queued or running calls. */
+  onIdle(): Promise<void> {
+    if (this.#disposePromise !== undefined) return this.#disposePromise;
+    if (this.#allIdle()) return Promise.resolve();
+    return new Promise((resolve) => this.#idleWaiters.push(resolve));
+  }
+
+  /**
+   * Reject every queued call with DisposedError, let running calls finish,
+   * and resolve once they settle. Returns the same promise on every call.
+   */
+  dispose(): Promise<void> {
+    if (this.#disposePromise !== undefined) return this.#disposePromise;
+    const lanes = [...this.#lanes.values()];
+    this.#disposePromise = Promise.all(lanes.map((lane) => lane.dispose())).then(() => {
+      this.#lanes.clear();
+      const waiters = this.#idleWaiters;
+      this.#idleWaiters = [];
+      for (const resolve of waiters) resolve();
+    });
+    return this.#disposePromise;
+  }
+
+  #run<T>(key: string, fn: RunFn<T>, options: RunOptions | undefined): Promise<T> {
+    let args: ReturnType<typeof validateRunArgs>;
+    let lane: Lane;
+    try {
+      args = validateRunArgs(fn, options, key);
+      if (this.#disposePromise !== undefined) throw new DisposedError();
+      lane = this.#laneFor(key);
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+    return lane.run(fn, args.signal, args.priority);
+  }
+
+  /** The lane for `key`, created (and its options resolved) on first use. */
+  #laneFor(key: string): Lane {
+    const existing = this.#lanes.get(key);
+    if (existing !== undefined) return existing;
+    const { base, keys, evictIdleAfterMs } = this.#options;
+    const override = keys === undefined ? undefined : keys(key);
+    const lane = new Lane({
+      key,
+      options: resolveKeyOptions(base, override, key),
+      clock: this.#clock,
+      emit: (event, payload) => {
+        this.#emitter.emit(event, payload);
+        if (event === 'idle') this.#checkIdle();
+      },
+      onEvictable: (evicted) => {
+        if (this.#lanes.get(evicted.key) === evicted) this.#lanes.delete(evicted.key);
+      },
+      evictIdleAfterMs,
+      evictable: key !== DEFAULT_KEY,
+    });
+    this.#lanes.set(key, lane);
+    return lane;
+  }
+
+  #allIdle(): boolean {
+    for (const lane of this.#lanes.values()) {
+      if (lane.queued > 0 || lane.inFlight > 0) return false;
+    }
+    return true;
+  }
+
+  #checkIdle(): void {
+    if (this.#idleWaiters.length === 0 || !this.#allIdle()) return;
+    const waiters = this.#idleWaiters;
+    this.#idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+}
+
+/** Internal: build a pacer on a given clock (used by tests). Not exported from the package. */
+export function createPacer(options: PacerOptions, clock: Clock): Pacer {
+  injectedClock = clock;
+  try {
+    return new Pacer(options);
+  } finally {
+    injectedClock = undefined;
+  }
+}

@@ -1,1 +1,22 @@
-export {};
+export { Pacer } from './pacer.js';
+export {
+  ClearedError,
+  DisposedError,
+  DroppedError,
+  isPacekeeperError,
+  PacekeeperError,
+  QueueFullError,
+  type PacekeeperErrorCode,
+} from './errors.js';
+export type {
+  CallResult,
+  Detector,
+  KeyHandle,
+  KeyOptions,
+  Outcome,
+  PacerEvents,
+  PacerOptions,
+  PacerStats,
+  RunFn,
+  RunOptions,
+} from './types.js';
