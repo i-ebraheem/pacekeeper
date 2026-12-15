@@ -157,8 +157,10 @@ interface Clock {
   Clamping means a very long wait fires early; the lane then recomputes and
   re-arms, so the only cost is one extra wake-up every ~24.8 days. Negative
   values and `NaN` become 0.
-- `{ ref: false }` calls `unref()` on the handle **only if it has one**.
-  Browsers and Deno return numbers.
+- `{ ref: false }` calls `unref()` on the handle **only if it has one**
+  (Node, Bun, recent Deno). For a numeric handle it calls `Deno.unrefTimer`
+  when that exists (older Deno 2 releases); browsers return numbers and have
+  nothing to unref.
 - The clock is internal. Tests replace it through `createPacer(options,
   clock)` (see [pacer.ts](#510-pacerts-l3)).
 
@@ -312,6 +314,8 @@ All validation lives here, so every rule and message is in one place.
   (`in Pacer options` vs `for key "api"`).
 - **`resolvePacerOptions(options)`** validates the constructor argument: the
   key fields (through `resolveKeyOptions`), `keys` and `evictIdleAfterMs`.
+  It copies the key fields into a new `base` object, so changing the
+  caller's options object after construction affects no lane created later.
 - **`validateRunArgs(fn, options, key)`** checks `fn`, the options object,
   `signal` (must have boolean `aborted`, `addEventListener` and
   `removeEventListener`) and `priority` (safe integer).
@@ -333,6 +337,11 @@ The public interfaces: `RunFn`, `KeyOptions`, `PacerOptions`, `RunOptions`,
 `PacerStats`, `CallResult`, `PacerEvents`, `KeyHandle`, plus re-exports of
 `Outcome` and `Detector`. It has no runtime code. Everything here is public
 API: a change is a visible change and belongs in the CHANGELOG.
+
+Every optional option property is typed `?: T | undefined`, because the
+runtime treats `undefined` as "not given". Without `| undefined`, consumers
+who enable `exactOptionalPropertyTypes` could not pass a possibly-undefined
+value such as `{ signal: options.signal }`.
 
 ### 5.9 `lane.ts` (L2)
 
@@ -523,7 +532,11 @@ options and the clock.
 - **`Symbol.asyncDispose`** is declared with `declare readonly`, so the class
   body creates no computed property. It is assigned in the constructor only
   when the runtime has the symbol, so no property named `"undefined"` can be
-  created.
+  created. Because the `.d.ts` mentions `Symbol.asyncDispose`,
+  `tsdown.config.ts` adds `/// <reference lib="esnext.disposable" />` to
+  `index.d.ts` and `index.d.cts` through `banner` (the bundler drops
+  triple-slash directives written in `src`). Without it, a consumer whose
+  `lib` predates ESNext gets errors inside our declarations.
 - **`key(k)`** returns a new handle object each time (handles are cheap and
   hold nothing). Every handle method looks the lane up by key on each call,
   so a handle keeps working after its lane was evicted. `stats`, `onIdle`,
@@ -693,7 +706,11 @@ test; it should fail within a few programs.
   microseconds after the pacer does) and that nothing starts within 950 ms
   after the 429.
 - `npm run smoke` packs the package, installs the tarball into a temporary
-  project and runs `scripts/smoke/esm.mjs` and `cjs.cjs` there.
+  project and runs `scripts/smoke/esm.mjs` and `cjs.cjs` there. It then
+  typechecks `scripts/smoke/consumer.ts` (as `.ts` and `.mts`, so both the
+  CommonJS and ES module declarations) against the installed package with
+  strict settings, `exactOptionalPropertyTypes`, `lib: ES2022 + DOM`, no
+  `@types/node` and no `skipLibCheck`.
   `scripts/smoke/deno.ts` and `bun.mjs` run in CI against `dist/`.
 - `npm run check:browser` bundles `dist` for the browser with esbuild and
   fails on any Node built-in import or `process`/`Buffer` reference
@@ -726,7 +743,8 @@ test; it should fail within a few programs.
 
 ### Add a per-key option
 
-1. Add the field with a doc comment to `KeyOptions` in `types.ts`.
+1. Add the field with a doc comment to `KeyOptions` in `types.ts`, typed
+   `?: T | undefined`.
 2. Add it to `KEY_FIELDS` and `ResolvedKeyOptions` in `options.ts`, with a
    default and a validation rule that uses `fail(...)`.
 3. Use `this.options.<field>` in `lane.ts`.

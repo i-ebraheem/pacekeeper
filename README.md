@@ -288,13 +288,15 @@ copies of this package, and `instanceof` fails across them. Aborts reject with
 
 ## Comparison
 
-- **p-queue** counts calls in fixed intervals, so a burst at the end of one
-  interval and another at the start of the next can send up to twice the limit
-  in one interval-length span. It has no keyed groups.
+- **p-queue** counts in fixed intervals by default, so a burst at the end of
+  one interval and another at the start of the next can send up to twice the
+  limit in one interval-length span; its `strict` option switches to a
+  sliding window. One queue has one set of limits: there are no keyed groups
+  and no `Retry-After` pause.
 - **rate-limiter-flexible**'s `RateLimiterQueue` uses a fixed window started by
   the first request, with no concurrency limit, priorities, abort or
   `Retry-After` pause.
-- **bottleneck** has keyed groups but no release since February 2023.
+- **bottleneck** has keyed groups but no release since August 2019.
 - **p-throttle** (strict) with **p-limit** gives a rolling window and a
   concurrency cap, but no keyed groups with safe clean-up, bounded queue,
   priorities or `Retry-After` pause.
