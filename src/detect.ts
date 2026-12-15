@@ -10,6 +10,14 @@ export interface Detector {
    * Anything else means "no delay given".
    */
   retryAfter?(outcome: Outcome): number | string | null | undefined;
+  /**
+   * Called for every settled call on a key with `pauseOnQuotaExhausted`.
+   * When the response shows that no requests are left in the server's
+   * quota, return the time until the quota resets, in milliseconds.
+   * Anything else means "requests left, or unknown". `wallNow` is the
+   * current wall-clock time in epoch milliseconds.
+   */
+  quotaExhaustedFor?(outcome: Outcome, wallNow: number): number | null | undefined;
 }
 
 const DAY_SHORT = '(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)';
@@ -125,6 +133,69 @@ export function readHeader(headers: unknown, name: string): string | undefined {
   if (typeof value === 'number') return String(value);
   if (Array.isArray(value)) return value.map(String).join(', ');
   return undefined;
+}
+
+const INTEGER = /^[0-9]+$/;
+const SECONDS = /^[0-9]+(?:\.[0-9]+)?$/;
+/** Reset values at or above this are epoch seconds, not a delay (2001-09-09). */
+const EPOCH_SECONDS_FROM = 1e9;
+
+function header(headers: unknown, name: string): string | undefined {
+  return readHeader(headers, name)?.trim();
+}
+
+/**
+ * Time until the quota resets, from a `RateLimit` structured header
+ * (`"default";r=0;t=30`, IETF draft): the longest `t` among policies with
+ * `r=0`.
+ */
+function fromRateLimitField(value: string): number | null {
+  let longest: number | null = null;
+  for (const item of value.split(',')) {
+    let remaining: string | undefined;
+    let reset: string | undefined;
+    for (const param of item.split(';').slice(1)) {
+      const [name = '', raw = ''] = param.split('=', 2).map((part) => part.trim());
+      if (name === 'r') remaining = raw;
+      else if (name === 't') reset = raw;
+    }
+    if (remaining === '0' && reset !== undefined && INTEGER.test(reset)) {
+      longest = Math.max(longest ?? 0, Number(reset) * 1000);
+    }
+  }
+  return longest;
+}
+
+/**
+ * Read rate-limit headers and return the milliseconds until the quota resets
+ * when no requests are left, or null. Understands, in this order:
+ * - `RateLimit: "policy";r=0;t=30` (current IETF draft),
+ * - `RateLimit-Remaining` with `RateLimit-Reset` (delay in seconds),
+ * - `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (delay in
+ *   seconds) or `X-RateLimit-Reset` (epoch seconds when at least 1e9,
+ *   otherwise a delay in seconds).
+ */
+export function quotaResetMs(headers: unknown, wallNow: number): number | null {
+  const field = header(headers, 'ratelimit');
+  let ms: number | null = null;
+  if (field !== undefined) {
+    ms = fromRateLimitField(field);
+  } else if (header(headers, 'ratelimit-remaining') !== undefined) {
+    const reset = header(headers, 'ratelimit-reset') ?? '';
+    if (header(headers, 'ratelimit-remaining') === '0' && SECONDS.test(reset)) {
+      ms = Number(reset) * 1000;
+    }
+  } else if (header(headers, 'x-ratelimit-remaining') === '0') {
+    const after = header(headers, 'x-ratelimit-reset-after') ?? '';
+    const reset = header(headers, 'x-ratelimit-reset') ?? '';
+    if (SECONDS.test(after)) {
+      ms = Number(after) * 1000;
+    } else if (SECONDS.test(reset)) {
+      const n = Number(reset);
+      ms = n >= EPOCH_SECONDS_FROM ? n * 1000 - wallNow : n * 1000;
+    }
+  }
+  return ms !== null && Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
 export interface DetectorOptions {

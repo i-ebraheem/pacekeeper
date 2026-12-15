@@ -187,13 +187,44 @@ new Pacer({
 });
 ```
 
+### Pausing when the quota runs out
+
+Many APIs report how many requests you have left, in headers such as
+`X-RateLimit-Remaining` and `X-RateLimit-Reset`. With
+`pauseOnQuotaExhausted: true`, the key pauses as soon as a response says
+nothing is left, until the quota resets, so the next call does not earn a 429.
+
+```ts
+new Pacer({
+  limit: 10,
+  intervalMs: 1000,
+  detector: fetchDetector(),
+  pauseOnQuotaExhausted: true,
+  maxRetryAfterMs: 3_600_000, // quotas often reset hourly; allow pauses that long
+});
+```
+
+- Every response is checked, not only 429s. `fetchDetector` reads fulfilled
+  `Response`s; `axiosDetector` reads fulfilled responses and the response
+  inside an error.
+- Understood headers, first match wins: `RateLimit` (`"default";r=0;t=30`, the
+  current IETF draft), `RateLimit-Remaining` with `RateLimit-Reset` (seconds),
+  and `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (seconds) or
+  `X-RateLimit-Reset`. An `X-RateLimit-Reset` of at least 1 000 000 000 is read
+  as epoch seconds (as GitHub sends it), smaller values as seconds to wait.
+- The pause is capped by `maxRetryAfterMs` (default 60 s), so a wrong header
+  cannot stop a key for hours. Raise it if your API's quota resets less often.
+- The pause reason is `'quota'`; `clearPause()` ends it.
+- A custom detector adds this with `quotaExhaustedFor(outcome, wallNow)`,
+  returning the milliseconds until the quota resets, or `null`.
+
 ### Manual pauses
 
 ```ts
 const api = pacer.key('api.example.com');
 api.pause({ forMs: 30_000 }); // start nothing on this key for 30 s
 api.resume(); // end the manual pause now
-api.clearPause(); // end a Retry-After pause now
+api.clearPause(); // end a Retry-After or quota pause now
 ```
 
 Every pause has an end time. A longer `pause()` extends an active one; a
@@ -215,7 +246,7 @@ off(); // unsubscribe
 | `started`           | `key, waitMs, inFlight`          | a call starts                                                                                                                      |
 | `done`              | `key, result, waitMs, runMs`     | a call ends; `result` is `fulfilled`, `rejected`, `aborted`, `dropped`, `cleared` or `disposed`; `runMs` is `null` if it never ran |
 | `remoteRateLimited` | `key, retryAfterMs, pausedUntil` | the detector reported a rate limit                                                                                                 |
-| `paused`            | `key, reason, until`             | a key becomes paused, or its pause end moves later                                                                                 |
+| `paused`            | `key, reason, until`             | a key becomes paused, or its pause end moves later; `reason` is `manual`, `retry-after` or `quota`                                 |
 | `resumed`           | `key`                            | a key stops being paused                                                                                                           |
 | `idle`              | `key`                            | a key goes from busy to nothing queued or running                                                                                  |
 | `error`             | `key, error, source`             | a detector or a listener threw                                                                                                     |

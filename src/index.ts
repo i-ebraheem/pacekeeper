@@ -17,6 +17,7 @@ export type {
   PacerEvents,
   PacerOptions,
   PacerStats,
+  PauseReason,
   RunFn,
   RunOptions,
 } from './types.js';

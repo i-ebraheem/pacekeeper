@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRetryAfter, readHeader, resolveRetryAfterMs } from '../src/detect.js';
+import { parseRetryAfter, quotaResetMs, readHeader, resolveRetryAfterMs } from '../src/detect.js';
 
 // 2026-01-01T00:00:00Z, a Thursday.
 const NOW = Date.UTC(2026, 0, 1);
@@ -136,5 +136,74 @@ describe('readHeader', () => {
 
   it.each([null, undefined, 'x', 5])('returns undefined for %j', (headers) => {
     expect(readHeader(headers, 'retry-after')).toBeUndefined();
+  });
+});
+
+describe('quotaResetMs', () => {
+  const NOW = Date.UTC(2026, 0, 1);
+  const h = (init: Record<string, string>) => new Headers(init);
+
+  it('reads the RateLimit structured field, taking the longest exhausted policy', () => {
+    expect(quotaResetMs(h({ RateLimit: '"default";r=0;t=30' }), NOW)).toBe(30_000);
+    expect(quotaResetMs(h({ RateLimit: '"a";r=0;t=5, "b";r=0;t=60, "c";r=9;t=99' }), NOW)).toBe(
+      60_000,
+    );
+    expect(quotaResetMs(h({ RateLimit: '"default";r=4;t=30' }), NOW)).toBeNull();
+    expect(quotaResetMs(h({ RateLimit: '"default";r=0' }), NOW)).toBeNull();
+    expect(quotaResetMs(h({ RateLimit: '"default";r=0;t=1.5' }), NOW)).toBeNull();
+  });
+
+  it('reads RateLimit-Remaining with RateLimit-Reset (delay seconds)', () => {
+    expect(quotaResetMs({ 'ratelimit-remaining': '0', 'ratelimit-reset': '12' }, NOW)).toBe(12_000);
+    expect(quotaResetMs({ 'ratelimit-remaining': '3', 'ratelimit-reset': '12' }, NOW)).toBeNull();
+    expect(quotaResetMs({ 'ratelimit-remaining': '0' }, NOW)).toBeNull();
+  });
+
+  it('reads X-RateLimit-* with epoch or delay resets, preferring Reset-After', () => {
+    const epoch = String(NOW / 1000 + 90);
+    expect(quotaResetMs(h({ 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': epoch }), NOW)).toBe(
+      90_000,
+    );
+    expect(quotaResetMs(h({ 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '45' }), NOW)).toBe(
+      45_000,
+    );
+    expect(
+      quotaResetMs(
+        h({
+          'X-RateLimit-Remaining': '0',
+          'X-RateLimit-Reset': epoch,
+          'X-RateLimit-Reset-After': '1.25',
+        }),
+        NOW,
+      ),
+    ).toBe(1250);
+    expect(
+      quotaResetMs(h({ 'X-RateLimit-Remaining': '1', 'X-RateLimit-Reset': '45' }), NOW),
+    ).toBeNull();
+  });
+
+  it('returns null for a reset in the past, garbage, or no headers', () => {
+    const past = String(NOW / 1000 - 5);
+    expect(quotaResetMs(h({ 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': past }), NOW)).toBe(
+      null,
+    );
+    expect(quotaResetMs(h({ 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': 'x' }), NOW)).toBe(
+      null,
+    );
+    expect(quotaResetMs(h({}), NOW)).toBeNull();
+    expect(quotaResetMs(undefined, NOW)).toBeNull();
+  });
+
+  it('prefers the RateLimit field over the older headers', () => {
+    expect(
+      quotaResetMs(
+        h({
+          RateLimit: '"default";r=5;t=30',
+          'X-RateLimit-Remaining': '0',
+          'X-RateLimit-Reset': '9',
+        }),
+        NOW,
+      ),
+    ).toBeNull();
   });
 });

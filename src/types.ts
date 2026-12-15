@@ -26,6 +26,12 @@ export interface KeyOptions {
    * `Retry-After`. Requires `pauseOnRetryAfter`. Default: no pause.
    */
   fallbackPauseMs?: number | undefined;
+  /**
+   * Pause the key when a response shows that no requests are left in the
+   * server's quota, until the quota resets (capped by `maxRetryAfterMs`).
+   * Requires a detector with `quotaExhaustedFor`. Default false.
+   */
+  pauseOnQuotaExhausted?: boolean | undefined;
   /** Recognizes the remote service's rate-limit responses. Default: none. */
   detector?: Detector | undefined;
 }
@@ -51,8 +57,8 @@ export interface PacerStats {
   startsInWindow: number;
   /** A manual or `Retry-After` pause is active. */
   paused: boolean;
-  /** The pause source with the later end. */
-  pauseReason: 'manual' | 'retry-after' | null;
+  /** The pause source with the latest end. */
+  pauseReason: PauseReason | null;
   /** Wall-clock epoch milliseconds at which the pause ends. */
   pausedUntil: number | null;
   /** How long the oldest queued call has waited; 0 when nothing is queued. */
@@ -61,6 +67,12 @@ export interface PacerStats {
   longestRunningMs: number;
 }
 
+/**
+ * Why a key is paused: `pause()`, a `Retry-After` (or `fallbackPauseMs`)
+ * pause, or an exhausted quota.
+ */
+export type PauseReason = 'manual' | 'retry-after' | 'quota';
+
 export type CallResult = 'fulfilled' | 'rejected' | 'aborted' | 'dropped' | 'cleared' | 'disposed';
 
 export interface PacerEvents {
@@ -68,7 +80,7 @@ export interface PacerEvents {
   started: { key: string; waitMs: number; inFlight: number };
   done: { key: string; result: CallResult; waitMs: number; runMs: number | null };
   remoteRateLimited: { key: string; retryAfterMs: number | null; pausedUntil: number | null };
-  paused: { key: string; reason: 'manual' | 'retry-after'; until: number };
+  paused: { key: string; reason: PauseReason; until: number };
   resumed: { key: string };
   idle: { key: string };
   error: { key: string; error: unknown; source: 'detector' | 'listener' };
@@ -86,7 +98,7 @@ export interface KeyHandle {
   pause(options: { forMs: number }): void;
   /** End the manual pause. */
   resume(): void;
-  /** End the `Retry-After` pause. */
+  /** End the `Retry-After` and quota pauses. */
   clearPause(): void;
   /** Reject every queued call with `ClearedError`. */
   clearQueue(): void;

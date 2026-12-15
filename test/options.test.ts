@@ -21,6 +21,8 @@ describe('resolveKeyOptions', () => {
       overflow: 'reject',
       pauseOnRetryAfter: false,
       maxRetryAfterMs: 60_000,
+      fallbackPauseMs: undefined,
+      pauseOnQuotaExhausted: false,
       detector: undefined,
     });
   });
@@ -59,9 +61,11 @@ describe('resolveKeyOptions', () => {
     ['fallbackPauseMs', 0, RangeError],
     ['fallbackPauseMs', Infinity, RangeError],
     ['fallbackPauseMs', '5', RangeError],
+    ['pauseOnQuotaExhausted', 1, TypeError],
+    ['detector', { isRemoteRateLimit: (): boolean => true, quotaExhaustedFor: 5 }, TypeError],
     ['detector', {}, TypeError],
     ['detector', null, TypeError],
-    ['detector', { isRemoteRateLimit: () => true, retryAfter: 5 }, TypeError],
+    ['detector', { isRemoteRateLimit: (): boolean => true, retryAfter: 5 }, TypeError],
   ] as const)('rejects %s = %j', (field, value, Kind) => {
     const run = () => resolveKeyOptions({ ...base, [field]: value }, undefined, 'api');
     expect(run).toThrow(Kind);
@@ -105,7 +109,7 @@ describe('resolveKeyOptions', () => {
   it('rejects unknown fields in a resolver result, including pacer-only ones', () => {
     expect(() => resolveKeyOptions(base, { maxConcurent: 2 }, 'api')).toThrow(
       new TypeError(
-        'Unknown option "maxConcurent" returned by keys() for key "api"; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, detector',
+        'Unknown option "maxConcurent" returned by keys() for key "api"; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, pauseOnQuotaExhausted, detector',
       ),
     );
     expect(() => resolveKeyOptions(base, { evictIdleAfterMs: 5 }, 'api')).toThrow(
@@ -126,6 +130,25 @@ describe('resolveKeyOptions', () => {
     ).toBe(5);
   });
 
+  it('requires a detector with quotaExhaustedFor for pauseOnQuotaExhausted', () => {
+    const message =
+      'Invalid option "pauseOnQuotaExhausted" for key "k": expected a detector with quotaExhaustedFor to be set when true, received true';
+    expect(() =>
+      resolveKeyOptions({ ...base, pauseOnQuotaExhausted: true }, undefined, 'k'),
+    ).toThrow(message);
+    expect(() =>
+      resolveKeyOptions({ ...base, pauseOnQuotaExhausted: true, detector }, undefined, 'k'),
+    ).toThrow(message);
+    const quotaDetector = { ...detector, quotaExhaustedFor: () => null };
+    expect(
+      resolveKeyOptions(
+        { ...base, pauseOnQuotaExhausted: true, detector: quotaDetector },
+        undefined,
+        'k',
+      ).pauseOnQuotaExhausted,
+    ).toBe(true);
+  });
+
   it('rejects a resolver result that is not an object', () => {
     expect(() => resolveKeyOptions(base, 5, 'k')).toThrow(TypeError);
     expect(() => resolveKeyOptions(base, null, 'k')).toThrow('keys() resolver');
@@ -144,7 +167,7 @@ describe('resolvePacerOptions', () => {
   it('rejects unknown options before checking values', () => {
     expect(() => resolvePacerOptions({ limt: 1, intervalMs: 1000 })).toThrow(
       new TypeError(
-        'Unknown option "limt" in Pacer options; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, detector, keys, evictIdleAfterMs',
+        'Unknown option "limt" in Pacer options; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs, pauseOnQuotaExhausted, detector, keys, evictIdleAfterMs',
       ),
     );
     expect(() => resolvePacerOptions({ ...base, interval: 5 })).toThrow(

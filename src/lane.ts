@@ -1,9 +1,9 @@
 import type { Clock, TimerHandle } from './clock.js';
-import { resolveRetryAfterMs, type Outcome } from './detect.js';
+import { resolveRetryAfterMs, type Detector, type Outcome } from './detect.js';
 import { ClearedError, DisposedError, DroppedError, QueueFullError } from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
-import type { CallResult, PacerEvents, PacerStats, RunFn } from './types.js';
+import type { CallResult, PacerEvents, PacerStats, PauseReason, RunFn } from './types.js';
 import { StartWindow } from './window.js';
 
 export type Emit = <E extends keyof PacerEvents>(event: E, payload: PacerEvents[E]) => void;
@@ -58,6 +58,7 @@ export class Lane {
   /** Pause end times on the monotonic clock; 0 when none. */
   #manualUntil = 0;
   #blockedUntil = 0;
+  #quotaUntil = 0;
   /** Pause state as last reported through events. */
   #reportedPause = { paused: false, until: 0 };
 
@@ -215,10 +216,16 @@ export class Lane {
     this.#pump();
   }
 
-  /** Run the detector on a settled call and apply any Retry-After pause. */
+  /** Run the detector on a settled call and apply any Retry-After or quota pause. */
   #detect(outcome: Outcome, now: number): void {
-    const { detector, pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs } = this.options;
+    const { detector } = this.options;
     if (detector === undefined) return;
+    this.#detectRateLimit(detector, outcome, now);
+    this.#detectQuota(detector, outcome, now);
+  }
+
+  #detectRateLimit(detector: Detector, outcome: Outcome, now: number): void {
+    const { pauseOnRetryAfter, maxRetryAfterMs, fallbackPauseMs } = this.options;
     // Only a literal `true` counts; JS detectors may return anything.
     let hit: unknown = false;
     try {
@@ -245,6 +252,21 @@ export class Lane {
       pausedUntil = this.#toWall(this.#pauseEnd());
     }
     this.#emit('remoteRateLimited', { key: this.key, retryAfterMs, pausedUntil });
+    this.#updatePauseState(now);
+  }
+
+  /** Pause until the quota resets when the response shows none left. */
+  #detectQuota(detector: Detector, outcome: Outcome, now: number): void {
+    if (!this.options.pauseOnQuotaExhausted || this.#disposed) return;
+    let ms: unknown = null;
+    try {
+      ms = detector.quotaExhaustedFor?.(outcome, this.#clock.wallNow());
+    } catch (error) {
+      this.#emit('error', { key: this.key, error, source: 'detector' });
+    }
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return;
+    const until = now + Math.min(ms, this.options.maxRetryAfterMs);
+    this.#quotaUntil = Math.max(this.#quotaUntil, until);
     this.#updatePauseState(now);
   }
 
@@ -331,10 +353,11 @@ export class Lane {
     this.#pump();
   }
 
-  /** End the Retry-After pause. */
+  /** End the Retry-After and quota pauses. */
   clearPause(): void {
     if (this.#disposed) return;
     this.#blockedUntil = 0;
+    this.#quotaUntil = 0;
     this.#pump();
   }
 
@@ -346,11 +369,14 @@ export class Lane {
   }
 
   #pauseEnd(): number {
-    return Math.max(this.#manualUntil, this.#blockedUntil);
+    return Math.max(this.#manualUntil, this.#blockedUntil, this.#quotaUntil);
   }
 
-  #pauseReason(): 'manual' | 'retry-after' {
-    return this.#manualUntil >= this.#blockedUntil ? 'manual' : 'retry-after';
+  /** The source with the latest end; ties go to manual, then retry-after. */
+  #pauseReason(): PauseReason {
+    const end = this.#pauseEnd();
+    if (this.#manualUntil === end) return 'manual';
+    return this.#blockedUntil === end ? 'retry-after' : 'quota';
   }
 
   /** Convert a monotonic time to wall-clock epoch milliseconds. */

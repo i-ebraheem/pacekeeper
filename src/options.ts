@@ -10,6 +10,7 @@ export interface ResolvedKeyOptions {
   pauseOnRetryAfter: boolean;
   maxRetryAfterMs: number;
   fallbackPauseMs: number | undefined;
+  pauseOnQuotaExhausted: boolean;
   detector: Detector | undefined;
 }
 
@@ -26,6 +27,7 @@ const KEY_FIELDS = [
   'pauseOnRetryAfter',
   'maxRetryAfterMs',
   'fallbackPauseMs',
+  'pauseOnQuotaExhausted',
   'detector',
 ] as const satisfies readonly (keyof KeyOptions)[];
 
@@ -80,7 +82,8 @@ function isDetector(value: unknown): value is Detector {
   const d = value as Record<string, unknown>;
   return (
     typeof d['isRemoteRateLimit'] === 'function' &&
-    (d['retryAfter'] === undefined || typeof d['retryAfter'] === 'function')
+    (d['retryAfter'] === undefined || typeof d['retryAfter'] === 'function') &&
+    (d['quotaExhaustedFor'] === undefined || typeof d['quotaExhaustedFor'] === 'function')
   );
 }
 
@@ -132,7 +135,7 @@ export function resolveKeyOptions(
       TypeError,
       'detector',
       key,
-      'an object with an isRemoteRateLimit function and an optional retryAfter function',
+      'an object with an isRemoteRateLimit function and optional retryAfter and quotaExhaustedFor functions',
       detector,
     );
   }
@@ -142,6 +145,19 @@ export function resolveKeyOptions(
   }
   if (pauseOnRetryAfter && detector === undefined) {
     fail(TypeError, 'pauseOnRetryAfter', key, 'a detector to be set when true', pauseOnRetryAfter);
+  }
+  const pauseOnQuota = merged['pauseOnQuotaExhausted'] ?? false;
+  if (typeof pauseOnQuota !== 'boolean') {
+    fail(TypeError, 'pauseOnQuotaExhausted', key, 'a boolean', pauseOnQuota);
+  }
+  if (pauseOnQuota && detector?.quotaExhaustedFor === undefined) {
+    fail(
+      TypeError,
+      'pauseOnQuotaExhausted',
+      key,
+      'a detector with quotaExhaustedFor to be set when true',
+      pauseOnQuota,
+    );
   }
   const maxRetry = maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
   if (!isNum(maxRetry) || !Number.isFinite(maxRetry) || maxRetry < 0) {
@@ -166,6 +182,7 @@ export function resolveKeyOptions(
     pauseOnRetryAfter,
     maxRetryAfterMs: maxRetry,
     fallbackPauseMs: fallback,
+    pauseOnQuotaExhausted: pauseOnQuota,
     detector,
   };
 }

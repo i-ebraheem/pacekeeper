@@ -60,6 +60,94 @@ describe('Lane: fallbackPauseMs', () => {
   });
 });
 
+describe('Lane: pauseOnQuotaExhausted', () => {
+  interface QuotaResp {
+    status: number;
+    exhaustedFor?: unknown;
+  }
+  const quotaDetector: Detector = {
+    ...detector,
+    quotaExhaustedFor: (o) =>
+      ((o.ok ? o.value : o.error) as QuotaResp).exhaustedFor as number | null | undefined,
+  };
+  const opts = { limit: 5, intervalMs: 1000, detector: quotaDetector, pauseOnQuotaExhausted: true };
+
+  it('pauses after a successful response that shows no quota left', async () => {
+    const { lane, clock, events } = makeLane(opts);
+    await lane.run(() => ({ status: 200, exhaustedFor: 3000 }), undefined, 0);
+    expect(events.find((e) => e.event === 'paused')).toMatchObject({
+      reason: 'quota',
+      until: WALL0 + 3000,
+    });
+    expect(lane.stats()).toMatchObject({ paused: true, pauseReason: 'quota' });
+    expect(events.map((e) => e.event)).not.toContain('remoteRateLimited');
+    const { starts, task } = recorder(clock);
+    void lane.run(task('next'), undefined, 0);
+    await clock.advance(2999);
+    expect(starts).toEqual([]);
+    await clock.advance(1);
+    expect(starts).toEqual([{ label: 'next', at: 3000 }]);
+  });
+
+  it('passes wall time, caps at maxRetryAfterMs, and ignores non-positive values', async () => {
+    const seen: number[] = [];
+    const { lane } = makeLane({
+      ...opts,
+      maxRetryAfterMs: 1000,
+      detector: {
+        ...quotaDetector,
+        quotaExhaustedFor: (o, wallNow) => {
+          seen.push(wallNow);
+          return ((o.ok ? o.value : o.error) as QuotaResp).exhaustedFor as number;
+        },
+      },
+    });
+    for (const exhaustedFor of [0, -5, Number.NaN, '100']) {
+      await lane.run(() => ({ status: 200, exhaustedFor }), undefined, 0);
+      expect(lane.stats().paused).toBe(false);
+    }
+    await lane.run(() => ({ status: 200, exhaustedFor: 60_000 }), undefined, 0);
+    expect(lane.stats().pausedUntil).toBe(WALL0 + 1000);
+    expect(seen[0]).toBe(WALL0);
+  });
+
+  it('does nothing unless pauseOnQuotaExhausted is on', async () => {
+    const { lane } = makeLane({ limit: 5, intervalMs: 1000, detector: quotaDetector });
+    await lane.run(() => ({ status: 200, exhaustedFor: 3000 }), undefined, 0);
+    expect(lane.stats().paused).toBe(false);
+  });
+
+  it('reports a throwing quotaExhaustedFor as a detector error', async () => {
+    const boom = new Error('boom');
+    const { lane, events } = makeLane({
+      ...opts,
+      detector: {
+        isRemoteRateLimit: () => false,
+        quotaExhaustedFor: () => {
+          throw boom;
+        },
+      },
+    });
+    await expect(lane.run(() => 1, undefined, 0)).resolves.toBe(1);
+    expect(events.find((e) => e.event === 'error')).toMatchObject({
+      error: boom,
+      source: 'detector',
+    });
+  });
+
+  it('clearPause() ends it; reason follows the latest end with manual winning ties', async () => {
+    const { lane } = makeLane({ ...opts, detector: quotaDetector, pauseOnRetryAfter: true });
+    await lane.run(() => ({ status: 429, retryAfter: '2', exhaustedFor: 5000 }), undefined, 0);
+    expect(lane.stats().pauseReason).toBe('quota');
+    lane.pause(5000);
+    expect(lane.stats().pauseReason).toBe('manual');
+    lane.resume();
+    expect(lane.stats().pauseReason).toBe('quota');
+    lane.clearPause();
+    expect(lane.stats().paused).toBe(false);
+  });
+});
+
 describe('Lane: detection', () => {
   it('passes both fulfilled and rejected outcomes to the detector', async () => {
     const seen: Outcome[] = [];

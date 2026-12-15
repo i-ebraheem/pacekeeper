@@ -46,6 +46,7 @@ the design and the code disagree, the code and this document are current.
 | **start window** | The last `limit` start times of a lane (`StartWindow`). |
 | **manual pause** | `pause({ forMs })`, stored as `manualUntil`. |
 | **block** | A `Retry-After` pause, stored as `blockedUntil`. |
+| **quota pause** | A pause until an exhausted quota resets, stored as `quotaUntil`. |
 | **pump** | `Lane.#pump()`: start every call the limits allow, then arm the timer. |
 | **eviction** | Removing an unused lane from the pacer's map. |
 | **monotonic time** | `clock.now()` (`performance.now()`). Used for every scheduling decision. |
@@ -370,7 +371,7 @@ The core. One `Lane` per key. All fields are `#private`.
 | `#lastActivity` | time of the last start or settle (or creation) |
 | `#busy` | true from the first accepted call until `idle` is emitted |
 | `#idleWaiters` | resolvers for `onIdle()` |
-| `#manualUntil`, `#blockedUntil` | pause end times (monotonic; 0 = none) |
+| `#manualUntil`, `#blockedUntil`, `#quotaUntil` | pause end times (monotonic; 0 = none) |
 | `#reportedPause` | the pause state last announced through events |
 | `#disposed`, `#disposePromise`, `#resolveDispose` | shutdown |
 | `#timer` | `{ handle } \| undefined`: the single timer |
@@ -451,10 +452,12 @@ listener (tested with `getEventListeners`).
   `#updatePauseState`. It does not pump; `#detect` calls it in the middle of
   `#finish`, which pumps at the end. (The `#detect` code sets `#blockedUntil`
   directly, with the same rule.)
-- `resume()` sets `manualUntil = 0`. `clearPause()` sets `blockedUntil = 0`.
-  Each ends only its own source.
-- The lane is paused while `max(manualUntil, blockedUntil) > now`. The reason
-  reported is the source with the later end (`manual` on a tie).
+- `resume()` sets `manualUntil = 0`. `clearPause()` sets `blockedUntil` and
+  `quotaUntil` to 0 (both come from the server). Neither touches the other's
+  source.
+- The lane is paused while `max(manualUntil, blockedUntil, quotaUntil) > now`.
+  The reason reported is the source with the latest end; ties go to
+  `manual`, then `retry-after`, then `quota`.
 
 `#updatePauseState(now)` compares the current state with `#reportedPause`:
 
@@ -486,6 +489,20 @@ before it disappears (a bug the property tests found).
 5. Emit `remoteRateLimited` with the uncapped `retryAfterMs` and the
    wall-clock pause end (or `null`), then `#updatePauseState` (emits
    `paused`).
+6. Separately, and for **every** settled call (not only rate limits): if
+   `pauseOnQuotaExhausted` and the lane is not disposed, call
+   `quotaExhaustedFor(outcome, clock.wallNow())` inside `try` (a throw emits
+   `error`). A finite number above 0, capped by `maxRetryAfterMs`, extends
+   `quotaUntil`; then `#updatePauseState` emits `paused` with reason
+   `quota`. No `remoteRateLimited` is emitted: the call was not rate-limited.
+
+`quotaResetMs(headers, wallNow)` in `detect.ts` is what the built-in
+detectors use. It reads, in order, the `RateLimit` structured field (longest
+`t` among policies with `r=0`), `RateLimit-Remaining`/`RateLimit-Reset`
+(delay seconds), and `X-RateLimit-Remaining` with `X-RateLimit-Reset-After`
+(delay seconds) or `X-RateLimit-Reset`. A `X-RateLimit-Reset` of at least
+1e9 is read as epoch seconds (GitHub style), smaller values as a delay. The
+first family present decides; remaining must be exactly `0`.
 
 #### Idle, clear, dispose
 

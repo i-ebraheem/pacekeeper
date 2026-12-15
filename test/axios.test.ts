@@ -17,6 +17,14 @@ class FakeAxiosHeaders {
 describe('axiosDetector', () => {
   const d = axiosDetector();
 
+  it('reports an exhausted quota from responses and from errors', () => {
+    const headers = new FakeAxiosHeaders({ 'RateLimit-Remaining': '0', 'RateLimit-Reset': '7' });
+    expect(d.quotaExhaustedFor?.(ok({ status: 200, headers }), 0)).toBe(7000);
+    expect(d.quotaExhaustedFor?.(err({ response: { status: 429, headers } }), 0)).toBe(7000);
+    expect(d.quotaExhaustedFor?.(err(new Error('network')), 0)).toBeNull();
+    expect(d.quotaExhaustedFor?.(ok({ status: 200, headers: {} }), 0)).toBeNull();
+  });
+
   it('detects a 429 axios error and reads Retry-After from plain headers (ported)', () => {
     const e = {
       message: 'Request failed with status code 429',

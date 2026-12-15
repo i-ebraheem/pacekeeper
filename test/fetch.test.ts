@@ -14,6 +14,17 @@ describe('fetchDetector', () => {
     expect(d.retryAfter?.(ok(res))).toBe('30');
   });
 
+  it('reports an exhausted quota from any response, never from errors', () => {
+    const res = new Response('x', {
+      status: 200,
+      headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '30' },
+    });
+    expect(d.quotaExhaustedFor?.(ok(res), 0)).toBe(30_000);
+    expect(d.quotaExhaustedFor?.(ok(new Response('x')), 0)).toBeNull();
+    expect(d.quotaExhaustedFor?.(err(new Error('network')), 0)).toBeNull();
+    expect(d.quotaExhaustedFor?.(ok('not a response'), 0)).toBeNull();
+  });
+
   it('ignores 200, other statuses and errors', () => {
     expect(d.isRemoteRateLimit(ok(new Response('x', { status: 200 })))).toBe(false);
     expect(d.isRemoteRateLimit(ok(new Response(null, { status: 503 })))).toBe(false);
