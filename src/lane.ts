@@ -527,7 +527,10 @@ export class Lane {
 
   #onTimer(): void {
     this.#timer = undefined;
-    if (this.#isEvictable(this.#clock.now())) {
+    const now = this.#clock.now();
+    // Report a pause that just ended before the lane can be evicted.
+    this.#updatePauseState(now);
+    if (this.#isEvictable(now)) {
       this.#onEvictable(this);
       return;
     }

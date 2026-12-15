@@ -88,3 +88,13 @@ describe('eviction', () => {
     }
   });
 });
+
+describe('eviction and pauses', () => {
+  it('emits resumed before evicting a lane whose pause ended', async () => {
+    const { pacer, clock, events } = makePacer({ limit: 1, intervalMs: 10, evictIdleAfterMs: 50 });
+    pacer.key('b').pause({ forMs: 50 });
+    await clock.advance(50);
+    expect(events.map((e) => e.event)).toEqual(['paused', 'resumed']);
+    expect(pacer.stats()).toEqual([]);
+  });
+});
