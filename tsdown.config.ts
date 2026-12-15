@@ -6,7 +6,9 @@ export default defineConfig({
   dts: true,
   platform: 'neutral',
   target: 'es2022',
-  sourcemap: true,
+  // No source maps: the output is unminified and readable, and maps with
+  // embedded sources would double the package size.
+  sourcemap: false,
   clean: true,
   tsconfig: 'tsconfig.json',
   outExtensions: ({ format }) =>

@@ -29,7 +29,7 @@ npm test
 | `npm run typecheck`               | `tsc` on `src` (no Node types) and on tests, examples, scripts and configs                                     |
 | `npm run lint`                    | ESLint (`typescript-eslint` strict, type-checked)                                                              |
 | `npm run format` / `format:check` | Prettier write / check                                                                                         |
-| `npm run build`                   | Build `dist/` with tsdown (ESM, CJS, declarations, source maps)                                                |
+| `npm run build`                   | Build `dist/` with tsdown (ESM, CJS, declarations)                                                             |
 | `npm run check:package`           | `publint --strict` and `attw` on the packed package                                                            |
 | `npm run smoke`                   | Build, pack, install the tarball in a temp project, run ESM and CJS smoke scripts, typecheck a strict consumer |
 | `npm run check:browser`           | Build, bundle for the browser, fail on Node-only code                                                          |
