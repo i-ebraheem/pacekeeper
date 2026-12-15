@@ -35,6 +35,20 @@ jobs:
       - run: npm run check:package
       - run: npm run smoke
       - run: npm run check:browser
+      # Re-running a release, or moving a tag, must not fail just because the
+      # version is already on npm.
+      - name: Check whether this version is already published
+        id: published
+        run: |
+          spec="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$(npm view "$spec" version 2>/dev/null)" = "$version" ]; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$spec is already on npm; skipping the publish step"
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+          fi
       # The trusted publisher may only stage: a maintainer approves the staged
       # version with 2FA on npmjs.com (or `npm stage approve <id>`).
-      - run: npm stage publish
+      - if: steps.published.outputs.already != 'true'
+        run: npm stage publish

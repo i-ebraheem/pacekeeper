@@ -180,7 +180,9 @@ directly.
 4. Commit: `chore: release x.y.z`.
 5. Tag and push: `git tag vx.y.z && git push origin main vx.y.z`.
 6. `.github/workflows/release.yml` checks that the tag matches
-   `package.json`, runs every check, and runs `npm stage publish`.
+   `package.json`, runs every check, and runs `npm stage publish`. If the
+   version is already on npm (a re-run, or a moved tag), it skips that step
+   and still passes.
 7. Approve the staged version on npmjs.com (**Staged Packages** tab →
    **Approve**) or with `npm stage approve <stage-id>` (find the id with
    `npm stage list @iebraheem/pacekeeper`). Approval asks for 2FA. The
