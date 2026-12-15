@@ -1,0 +1,306 @@
+# @iebraheem/pacekeeper
+
+Pace outgoing calls so your program stays under a remote service's rate limit.
+
+Wrap each call in `run()`. The pacer starts it only when that keeps you inside
+your limits: at most `limit` starts in any rolling `intervalMs` window, and at
+most `maxConcurrent` calls running at once. Each key (usually an API host) has
+its own limits and queue. The pacer can also pause a key when the server
+answers `429` with a `Retry-After` header.
+
+It never retries a call and never changes its result. It has no runtime
+dependencies, ships ES module and CommonJS builds with TypeScript types, and
+runs on Node 22+, Deno, Bun and in browsers.
+
+```sh
+npm install @iebraheem/pacekeeper
+```
+
+## Quick start
+
+```ts
+import { Pacer } from '@iebraheem/pacekeeper';
+import { fetchDetector } from '@iebraheem/pacekeeper/fetch';
+
+// The API allows 10 requests per second.
+const pacer = new Pacer({ limit: 10, intervalMs: 1000, detector: fetchDetector() });
+
+const responses = await Promise.all(urls.map((url) => pacer.run(() => fetch(url))));
+```
+
+With 50 URLs, 10 requests start at once. Each later request starts as soon as
+the request that started 1000 ms before it leaves the window. No 1000 ms span
+contains more than 10 starts. Every promise resolves with its own `Response`,
+unchanged, including 429 responses.
+
+## How counting works
+
+The limit counts **starts**, not running calls. Each call counts once, at the
+moment it starts, and stays in the window for `intervalMs`. The window is
+half-open: a call that started exactly `intervalMs` ago no longer counts.
+
+With `limit: 2, intervalMs: 1000` and three calls submitted at 0 ms:
+
+```text
+time (ms)   0         500        1000       1500
+call A      start ──────── (still running) ─────▶
+call B      start ── done
+call C      waits ....................  start
+                                        ▲ A's start left the window
+```
+
+C starts at 1000 ms even though A is still running: A's start no longer
+counts. To limit how many calls run at the same time, set `maxConcurrent`. The
+two limits are checked independently; neither reduces the other.
+
+```ts
+// At most 5 starts per second, and at most 2 running at once.
+new Pacer({ limit: 5, intervalMs: 1000, maxConcurrent: 2 });
+```
+
+## Keys
+
+Calls on different keys never wait for each other. `pacer.run()` uses the
+key `''`.
+
+```ts
+const pacer = new Pacer({
+  limit: 10,
+  intervalMs: 1000,
+  // Per-key overrides, resolved once when a key is first used.
+  keys: (host) => (host === 'slow.example.com' ? { limit: 1, maxConcurrent: 1 } : undefined),
+});
+
+const api = pacer.key(new URL(url).host);
+await api.run(() => fetch(url));
+```
+
+Per-key settings come only from the `keys` resolver given to the constructor,
+so two parts of a program cannot configure one key differently.
+
+When several endpoints share one quota, send them all through one key, for
+example `pacer.key('api.github.com')`. Nesting one pacer inside another does
+not keep either limit exact.
+
+**Removing unused keys.** A key's state is removed when nothing is queued or
+running, no pause is active, its newest start is at least `intervalMs` old,
+and it has been unused for `evictIdleAfterMs` (default 60 000 ms; `Infinity`
+keeps keys forever). Using the key again creates fresh state. Because the
+newest start must have left the window first, removal never allows more than
+`limit` starts in a window. The `''` key is never removed. A `KeyHandle` keeps
+working across removals.
+
+Derive keys from a bounded set (hosts you call), not from untrusted input: each
+key holds a queue, a start log and a timer.
+
+## Cancelling, queue size and priority
+
+```ts
+const controller = new AbortController();
+const result = pacer.run(({ signal }) => fetch(url, { signal }), {
+  signal: controller.signal,
+  priority: 1, // higher starts first; equal priorities start in arrival order
+});
+controller.abort();
+```
+
+- Aborting a **queued** call removes it; it rejects with `signal.reason` and
+  counts as no start. Aborting a **running** call does not stop it: `fn`
+  receives the same `signal` and decides what to do.
+- `maxQueueSize` (default `Infinity`, per key) bounds the queue. When it is
+  full, `overflow: 'reject'` (default) rejects the new call with
+  `QueueFullError`. `overflow: 'drop-oldest'` removes the oldest call of the
+  lowest priority (it rejects with `DroppedError`), unless the new call's
+  priority is lower than every queued call's, in which case the new call is
+  rejected. With `maxQueueSize: 0`, a call is accepted only if it can start at
+  once.
+- The default queue is unbounded: a producer that is faster than the limit
+  will grow it without end. Set `maxQueueSize` if that can happen.
+
+## Detecting the server's rate limit
+
+Detection is off until you pass a `detector`. Two are built in:
+
+```ts
+import { fetchDetector } from '@iebraheem/pacekeeper/fetch';
+import { axiosDetector } from '@iebraheem/pacekeeper/axios';
+
+fetchDetector(); // a fulfilled Response with status 429
+axiosDetector({ statuses: [429, 503] }); // a rejected axios error with one of these statuses
+```
+
+- `fetch` **resolves** on a 429, so `fetchDetector` inspects the value `fn`
+  resolves with. Return the `Response` itself from `fn`, not something derived
+  from it.
+- axios **rejects** on a 429, so `axiosDetector` inspects the error. If your
+  `validateStatus` accepts 429, the 429 arrives as a fulfilled value and
+  `axiosDetector` does not see it.
+- If a response carries `Retry-After` twice, `Headers.get` joins the values
+  (`"30, 30"`); that is not a valid value and is ignored.
+
+A detector is any object with `isRemoteRateLimit(outcome)` and an optional
+`retryAfter(outcome)`. `outcome` is `{ ok: true, value }` or
+`{ ok: false, error }`. `retryAfter` returns a delay in **milliseconds** as a
+number, or a raw `Retry-After` header string (seconds or an HTTP date).
+
+```js
+// Pause 5 s on any 429 from a client that throws { status } errors,
+// including 429s without Retry-After.
+const detector = {
+  isRemoteRateLimit: (o) => !o.ok && o.error?.status === 429,
+  retryAfter: (o) => o.error?.headers?.['retry-after'] ?? 5000,
+};
+```
+
+A detector that throws never affects the call; the error is reported through
+the `error` event.
+
+### Pausing on `Retry-After`
+
+```ts
+new Pacer({ limit: 10, intervalMs: 1000, detector: fetchDetector(), pauseOnRetryAfter: true });
+```
+
+With `pauseOnRetryAfter: true`, a detected rate limit that carries a valid
+`Retry-After` stops the key from starting calls until that time. Each pause is
+capped by `maxRetryAfterMs` (default 60 000 ms). Overlapping pauses end at the
+latest end time; they do not add up. Other keys continue. The failed call
+itself is passed back to you unchanged and is not retried. Detection runs
+before your promise settles, so a retry you make straight away waits for the
+pause.
+
+A 429 without `Retry-After`, or with a value of 0 or a date in the past,
+causes no pause. All three HTTP-date formats from RFC 9110 are accepted.
+
+### Manual pauses
+
+```ts
+const api = pacer.key('api.example.com');
+api.pause({ forMs: 30_000 }); // start nothing on this key for 30 s
+api.resume(); // end the manual pause now
+api.clearPause(); // end a Retry-After pause now
+```
+
+Every pause has an end time. A longer `pause()` extends an active one; a
+shorter one changes nothing.
+
+## Events and stats
+
+```ts
+const off = pacer.on('remoteRateLimited', ({ key, retryAfterMs, pausedUntil }) => {
+  console.warn(`${key} rate-limited us; paused until ${new Date(pausedUntil ?? 0).toISOString()}`);
+});
+pacer.on('error', ({ key, error, source }) => console.error(key, source, error));
+off(); // unsubscribe
+```
+
+| Event               | Payload                          | When                                                                                                                               |
+| ------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`            | `key, priority, queued`          | a call is accepted (also when it starts at once)                                                                                   |
+| `started`           | `key, waitMs, inFlight`          | a call starts                                                                                                                      |
+| `done`              | `key, result, waitMs, runMs`     | a call ends; `result` is `fulfilled`, `rejected`, `aborted`, `dropped`, `cleared` or `disposed`; `runMs` is `null` if it never ran |
+| `remoteRateLimited` | `key, retryAfterMs, pausedUntil` | the detector reported a rate limit                                                                                                 |
+| `paused`            | `key, reason, until`             | a key becomes paused, or its pause end moves later                                                                                 |
+| `resumed`           | `key`                            | a key stops being paused                                                                                                           |
+| `idle`              | `key`                            | a key goes from busy to nothing queued or running                                                                                  |
+| `error`             | `key, error, source`             | a detector or a listener threw                                                                                                     |
+
+For a call that runs, events come in this order: `queued`, `started`,
+(`remoteRateLimited`, `paused`), `done`, then `idle` if the key became idle. A
+call rejected before it is accepted (bad arguments, disposed pacer, aborted
+signal, full queue) emits no events. Times in `until` and `pausedUntil` are
+wall-clock epoch milliseconds (`Date.now()` scale).
+
+A listener that throws never affects calls or other listeners; its error is
+emitted as `error`. An error thrown by an `error` listener is dropped. With no
+`error` listener, these errors are dropped silently, so add one. The library
+never writes to the console.
+
+`pacer.key(k).stats()` (and `pacer.stats()` for every key) returns `key`,
+`queued`, `inFlight`, `startsInWindow`, `paused`, `pauseReason`,
+`pausedUntil`, `oldestWaitMs` and `longestRunningMs`. `onIdle()` resolves
+when nothing is queued or running.
+
+## Shutting down
+
+```ts
+await pacer.dispose(); // or: await using pacer = new Pacer(...)
+```
+
+`dispose()` rejects queued calls with `DisposedError`, lets running calls
+finish, resolves once they settle, and leaves no timers. Calling it again
+returns the same promise. Afterwards `run()` rejects with `DisposedError` and
+`key()` throws it.
+
+A timer keeps a Node process alive only while calls are queued and waiting for
+a known time (the start window or a pause end). An idle pacer never keeps the
+process alive.
+
+## Errors
+
+| Class            | `code`           | When                                           |
+| ---------------- | ---------------- | ---------------------------------------------- |
+| `QueueFullError` | `ERR_QUEUE_FULL` | the queue is full and the new call is rejected |
+| `DroppedError`   | `ERR_DROPPED`    | a queued call is removed by `drop-oldest`      |
+| `ClearedError`   | `ERR_CLEARED`    | a queued call is removed by `clearQueue()`     |
+| `DisposedError`  | `ERR_DISPOSED`   | the pacer is or becomes disposed               |
+
+All extend `PacekeeperError`. Use `isPacekeeperError(err, 'ERR_QUEUE_FULL')`
+rather than `instanceof`: an app can load both the ES module and CommonJS
+copies of this package, and `instanceof` fails across them. Aborts reject with
+`signal.reason`. Invalid arguments to `run()` reject with `TypeError` or
+`RangeError`; invalid options throw from the constructor.
+
+## Guarantees
+
+- No more than `limit` calls start per key in any `intervalMs` window, by the
+  client's monotonic clock.
+- No more than `maxConcurrent` calls per key run at once.
+- Every promise returned by `run()` settles exactly once, **provided every
+  started `fn` settles**. `run()` never throws. A throw from `fn`, a detector
+  or a listener never leaves another call unsettled and never leaks a start or
+  a concurrency count.
+- `fn` runs at most once per `run()`, never inside the `run()` call itself,
+  and its result or error is passed back unchanged.
+
+## What it does not promise
+
+- **That a 429 never happens.** The pacer controls when calls leave this
+  process. Network delay and the server's own counting can still differ. Stay
+  a little below the server's documented limit.
+- **Limits across processes or machines.** State lives in one JavaScript
+  process; N processes allow N times the limit. Nothing is stored across
+  restarts.
+- **Retries or backoff.** You decide whether to retry.
+- **Progress if `fn` never settles.** Its caller, `onIdle()` and `dispose()`
+  wait forever, and with `maxConcurrent` the calls behind it do too. Put a
+  timeout in `fn` (it receives the call's `signal`).
+
+## Costs and limits
+
+- **Memory.** Each key keeps a log of its last `limit` start times: `8 × limit`
+  bytes. `limit` is capped at 1 000 000 (8 MB per key).
+- **Shared signals.** One `AbortSignal` adds one listener per key it is
+  queued on. A signal shared by more than 10 keys makes Node print
+  `MaxListenersExceededWarning`.
+- **Background tabs.** Browsers throttle timers in background tabs, so calls
+  may start later than allowed. They are late, never early.
+
+## Comparison
+
+- **p-queue** counts calls in fixed intervals, so a burst at the end of one
+  interval and another at the start of the next can send up to twice the limit
+  in one interval-length span. It has no keyed groups.
+- **rate-limiter-flexible**'s `RateLimiterQueue` uses a fixed window started by
+  the first request, with no concurrency limit, priorities, abort or
+  `Retry-After` pause.
+- **bottleneck** has keyed groups but no release since February 2023.
+- **p-throttle** (strict) with **p-limit** gives a rolling window and a
+  concurrency cap, but no keyed groups with safe clean-up, bounded queue,
+  priorities or `Retry-After` pause.
+- **limiter** is a token bucket: it enforces an average rate, and its bursts
+  can break a server's rolling limit.
+
+## License
+
+MIT
