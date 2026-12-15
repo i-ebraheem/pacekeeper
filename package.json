@@ -1,6 +1,6 @@
 {
   "name": "@iebraheem/pacekeeper",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Pace outgoing calls under rolling-window and concurrency limits, per key, with Retry-After pauses.",
   "keywords": [
     "rate-limit",

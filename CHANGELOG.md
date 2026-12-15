@@ -7,6 +7,30 @@ versions may contain breaking changes; they are listed here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- `fallbackPauseMs`: with `pauseOnRetryAfter`, pause a key for a fixed time
+  when a detected rate limit has no valid `Retry-After`.
+- `pauseOnQuotaExhausted`: pause a key when a response shows no requests left
+  in the server's quota, until the quota resets. Detectors gain an optional
+  `quotaExhaustedFor(outcome, wallNow)`; `fetchDetector` and `axiosDetector`
+  read the `RateLimit` field, `RateLimit-Remaining`/`RateLimit-Reset` and
+  `X-RateLimit-*` headers.
+- `timeoutMs` in `run()` options: aborts the signal passed to `fn` that long
+  after the call starts, with the new `TimeoutError` (`ERR_TIMEOUT`).
+- `pacer.wrap(fn)` and `key(k).wrap(fn)`: a function whose calls all go
+  through `run()`.
+- Exported types `PauseReason`, `WrapOptions` and `WrappedFn`.
+
+### Changed
+
+- `PauseReason` (`stats().pauseReason`, the `paused` event's `reason`) can now
+  be `'quota'`, and `PacekeeperErrorCode` can be `'ERR_TIMEOUT'`. Code that
+  switches over every value of these types needs a new case.
+- `clearPause()` ends quota pauses as well as `Retry-After` pauses.
+
 ## [0.1.1] - 2026-12-15
 
 ### Fixed
@@ -36,6 +60,7 @@ versions may contain breaking changes; they are listed here.
 - Unknown option names (in the constructor, `keys` resolver results, `run()`
   options and detector options) are rejected with a `TypeError`.
 
-[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/i-ebraheem/pacekeeper/releases/tag/v0.1.0
