@@ -12,31 +12,31 @@ export interface KeyOptions {
   /** Window length in milliseconds. Finite, greater than 0. */
   intervalMs: number;
   /** Calls allowed to run at once. Integer >= 1 or `Infinity` (default). */
-  maxConcurrent?: number;
+  maxConcurrent?: number | undefined;
   /** Calls allowed to wait. Integer >= 0 or `Infinity` (default). */
-  maxQueueSize?: number;
+  maxQueueSize?: number | undefined;
   /** What to do when the queue is full. Default `'reject'`. */
-  overflow?: 'reject' | 'drop-oldest';
+  overflow?: 'reject' | 'drop-oldest' | undefined;
   /** Pause the key when the detector reports a `Retry-After`. Requires `detector`. Default false. */
-  pauseOnRetryAfter?: boolean;
+  pauseOnRetryAfter?: boolean | undefined;
   /** Upper bound for one `Retry-After` pause, in milliseconds. Default 60 000. */
-  maxRetryAfterMs?: number;
+  maxRetryAfterMs?: number | undefined;
   /** Recognizes the remote service's rate-limit responses. Default: none. */
-  detector?: Detector;
+  detector?: Detector | undefined;
 }
 
 export interface PacerOptions extends KeyOptions {
   /** Per-key overrides. Called once each time a key's state is created. */
-  keys?: (key: string) => Partial<KeyOptions> | undefined;
+  keys?: ((key: string) => Partial<KeyOptions> | undefined) | undefined;
   /** Remove a key's state after this long unused, in milliseconds. Default 60 000. */
-  evictIdleAfterMs?: number;
+  evictIdleAfterMs?: number | undefined;
 }
 
 export interface RunOptions {
   /** Aborting removes the call if it is still queued, and is passed to `fn`. */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   /** Safe integer. Higher starts first; default 0. */
-  priority?: number;
+  priority?: number | undefined;
 }
 
 export interface PacerStats {

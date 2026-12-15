@@ -11,4 +11,12 @@ export default defineConfig({
   tsconfig: 'tsconfig.json',
   outExtensions: ({ format }) =>
     format === 'cjs' ? { js: '.cjs', dts: '.d.cts' } : { js: '.js', dts: '.d.ts' },
+  // `Pacer` declares `[Symbol.asyncDispose]`. Without this directive, a
+  // consumer whose `lib` predates ESNext (and who has no @types/node or
+  // skipLibCheck) gets an error inside our declarations. The bundler drops
+  // triple-slash directives written in the sources, so add it here.
+  banner: ({ fileName }) =>
+    /^index\.d\.c?ts$/.test(fileName)
+      ? { dts: '/// <reference lib="esnext.disposable" />' }
+      : undefined,
 });

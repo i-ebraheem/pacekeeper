@@ -22,17 +22,17 @@ npm test
 
 ## Scripts
 
-| Command                           | What it does                                                                      |
-| --------------------------------- | --------------------------------------------------------------------------------- |
-| `npm test`                        | Run every Vitest test once                                                        |
-| `npm run test:coverage`           | Tests with coverage; fails below 95% lines/functions or 90% branches over `src`   |
-| `npm run typecheck`               | `tsc` on `src` (no Node types) and on tests, examples, scripts and configs        |
-| `npm run lint`                    | ESLint (`typescript-eslint` strict, type-checked)                                 |
-| `npm run format` / `format:check` | Prettier write / check                                                            |
-| `npm run build`                   | Build `dist/` with tsdown (ESM, CJS, declarations, source maps)                   |
-| `npm run check:package`           | `publint --strict` and `attw` on the packed package                               |
-| `npm run smoke`                   | Build, pack, install the tarball in a temp project, run ESM and CJS smoke scripts |
-| `npm run check:browser`           | Build, bundle for the browser, fail on Node-only code                             |
+| Command                           | What it does                                                                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `npm test`                        | Run every Vitest test once                                                                                     |
+| `npm run test:coverage`           | Tests with coverage; fails below 95% lines/functions or 90% branches over `src`                                |
+| `npm run typecheck`               | `tsc` on `src` (no Node types) and on tests, examples, scripts and configs                                     |
+| `npm run lint`                    | ESLint (`typescript-eslint` strict, type-checked)                                                              |
+| `npm run format` / `format:check` | Prettier write / check                                                                                         |
+| `npm run build`                   | Build `dist/` with tsdown (ESM, CJS, declarations, source maps)                                                |
+| `npm run check:package`           | `publint --strict` and `attw` on the packed package                                                            |
+| `npm run smoke`                   | Build, pack, install the tarball in a temp project, run ESM and CJS smoke scripts, typecheck a strict consumer |
+| `npm run check:browser`           | Build, bundle for the browser, fail on Node-only code                                                          |
 
 Before you push, run the same steps as CI:
 

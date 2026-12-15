@@ -129,7 +129,7 @@ export function readHeader(headers: unknown, name: string): string | undefined {
 
 export interface DetectorOptions {
   /** HTTP statuses that mean "rate limited". Default `[429]`. */
-  statuses?: readonly number[];
+  statuses?: readonly number[] | undefined;
 }
 
 /** Validate detector options and return the status set. */

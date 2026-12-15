@@ -26,6 +26,30 @@ try {
   for (const file of ['esm.mjs', 'cjs.cjs']) {
     execFileSync(process.execPath, [file], { cwd: dir, stdio: 'inherit' });
   }
+
+  // Typecheck the published declarations as a strict consumer would see them.
+  copyFileSync(join(here, 'consumer.ts'), join(dir, 'consumer.ts'));
+  copyFileSync(join(here, 'consumer.ts'), join(dir, 'consumer.mts'));
+  writeFileSync(
+    join(dir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        exactOptionalPropertyTypes: true,
+        target: 'ES2022',
+        lib: ['ES2022', 'DOM'],
+        types: [],
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        skipLibCheck: false,
+        noEmit: true,
+      },
+      files: ['consumer.ts', 'consumer.mts'],
+    }),
+  );
+  const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
+  execFileSync(process.execPath, [tsc, '-p', dir], { cwd: dir, stdio: 'inherit' });
+  console.log('types: ok');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
