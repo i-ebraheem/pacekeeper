@@ -16,6 +16,14 @@
   ],
   "license": "MIT",
   "author": "ebraheem",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EbraheemTammam/pacekeeper.git"
+  },
+  "homepage": "https://github.com/EbraheemTammam/pacekeeper#readme",
+  "bugs": {
+    "url": "https://github.com/EbraheemTammam/pacekeeper/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
