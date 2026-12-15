@@ -134,6 +134,18 @@ export interface DetectorOptions {
 
 /** Validate detector options and return the status set. */
 export function statusSet(options: DetectorOptions | undefined, name: string): Set<number> {
+  const raw: unknown = options; // JS callers may pass anything
+  if (raw !== undefined) {
+    if (typeof raw !== 'object' || raw === null) {
+      throw new TypeError(`${name}: expected options to be an object`);
+    }
+    const unknown = Object.keys(raw).find((key) => key !== 'statuses');
+    if (unknown !== undefined) {
+      throw new TypeError(
+        `${name}: unknown option ${JSON.stringify(unknown)}; known options: statuses`,
+      );
+    }
+  }
   const statuses: unknown = options?.statuses ?? [429];
   if (!Array.isArray(statuses) || !statuses.every((s) => Number.isInteger(s))) {
     throw new TypeError(`${name}: expected statuses to be an array of integers`);

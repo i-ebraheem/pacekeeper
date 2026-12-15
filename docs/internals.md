@@ -304,11 +304,20 @@ value.
 
 All validation lives here, so every rule and message is in one place.
 
+- **Unknown names.** Every options object is checked against a list of
+  known names before any value is validated: `PACER_FIELDS` for the
+  constructor, `KEY_FIELDS` for a `keys()` result, `RUN_FIELDS` for `run()`
+  options, and `statuses` for detector options (in `detect.ts`, so the
+  `/fetch` and `/axios` entry points don't pull in `options.ts`). Only own
+  enumerable string keys count (`Object.keys`), so symbols and inherited
+  properties are ignored. The message names the unknown option and lists
+  the known ones. Checking names first means a typo such as `limt` reports
+  the typo, not a missing `limit`.
 - **`resolveKeyOptions(base, override, key)`** merges the pacer's options
   with a key's override **field by field** over `KEY_FIELDS`. An `undefined`
   value in the override means "not set". Pacer-only fields (`keys`,
-  `evictIdleAfterMs`) are not in `KEY_FIELDS`, so a resolver cannot change
-  them. Then it validates every field and returns a `ResolvedKeyOptions` with
+  `evictIdleAfterMs`) are not in `KEY_FIELDS`, so a resolver that returns
+  them gets an unknown-option error. Then it validates every field and returns a `ResolvedKeyOptions` with
   all defaults filled in. `key` is `undefined` when validating the
   constructor's options; it only changes the wording of messages
   (`in Pacer options` vs `for key "api"`).
@@ -607,8 +616,10 @@ These are the guarantees the code must keep. Most are checked by
 ## 8. Build and packaging
 
 - **tsdown** (`tsdown.config.ts`) builds `src/index.ts`, `src/fetch.ts` and
-  `src/axios.ts` to ESM and CJS with declarations and source maps,
-  `platform: 'neutral'`, `target: 'es2022'`. `outExtensions` forces the file
+  `src/axios.ts` to ESM and CJS with declarations, `platform: 'neutral'`,
+  `target: 'es2022'`. It emits no source maps: the output is not minified,
+  so stack traces stay readable, and maps with embedded sources would
+  double the package size. `outExtensions` forces the file
   names `dist/<entry>.js`, `.cjs`, `.d.ts` and `.d.cts`. Code shared by
   several entries (from `detect.ts`) goes into a hashed chunk
   (`dist/detect-<hash>.js`).

@@ -25,6 +25,12 @@ describe('fetchDetector', () => {
     const d503 = fetchDetector({ statuses: [429, 503] });
     expect(d503.isRemoteRateLimit(ok(new Response(null, { status: 503 })))).toBe(true);
     expect(() => fetchDetector({ statuses: ['429'] as never })).toThrow(TypeError);
+    expect(() => fetchDetector({ status: [503] } as never)).toThrow(
+      new TypeError('fetchDetector: unknown option "status"; known options: statuses'),
+    );
+    expect(() => fetchDetector(5 as never)).toThrow(
+      'fetchDetector: expected options to be an object',
+    );
   });
 
   it('reads plain-object headers and tolerates odd shapes', () => {

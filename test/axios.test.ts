@@ -51,6 +51,12 @@ describe('axiosDetector', () => {
     expect(d503.isRemoteRateLimit(err({ response: { status: 503 } }))).toBe(true);
     expect(d503.isRemoteRateLimit(err({ response: { status: 429 } }))).toBe(false);
     expect(() => axiosDetector({ statuses: 429 as never })).toThrow(TypeError);
+    expect(() => axiosDetector({ status: [503] } as never)).toThrow(
+      new TypeError('axiosDetector: unknown option "status"; known options: statuses'),
+    );
+    expect(() => axiosDetector(5 as never)).toThrow(
+      'axiosDetector: expected options to be an object',
+    );
   });
 
   it('returns undefined when there are no headers', () => {

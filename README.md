@@ -76,7 +76,9 @@ await api.run(() => fetch(url));
 ```
 
 Per-key settings come only from the `keys` resolver given to the constructor,
-so two parts of a program cannot configure one key differently.
+so two parts of a program cannot configure one key differently. The resolver
+may return only per-key options; `keys` and `evictIdleAfterMs` apply to the
+whole pacer.
 
 When several endpoints share one quota, send them all through one key, for
 example `pacer.key('api.github.com')`. Nesting one pacer inside another does
@@ -249,7 +251,11 @@ All extend `PacekeeperError`. Use `isPacekeeperError(err, 'ERR_QUEUE_FULL')`
 rather than `instanceof`: an app can load both the ES module and CommonJS
 copies of this package, and `instanceof` fails across them. Aborts reject with
 `signal.reason`. Invalid arguments to `run()` reject with `TypeError` or
-`RangeError`; invalid options throw from the constructor.
+`RangeError`; invalid options throw from the constructor. Option names are
+checked too: an unknown name (usually a typo, such as `maxConcurent`) is a
+`TypeError` instead of being silently ignored. This applies to the
+constructor, the `keys` resolver's result, `run()` options and detector
+options.
 
 ## Guarantees
 

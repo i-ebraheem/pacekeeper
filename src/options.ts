@@ -1,5 +1,5 @@
 import type { Detector } from './detect.js';
-import type { KeyOptions, RunOptions } from './types.js';
+import type { KeyOptions, PacerOptions, RunOptions } from './types.js';
 
 export interface ResolvedKeyOptions {
   limit: number;
@@ -27,6 +27,14 @@ const KEY_FIELDS = [
   'detector',
 ] as const satisfies readonly (keyof KeyOptions)[];
 
+const PACER_FIELDS = [
+  ...KEY_FIELDS,
+  'keys',
+  'evictIdleAfterMs',
+] as const satisfies readonly (keyof PacerOptions)[];
+
+const RUN_FIELDS = ['signal', 'priority'] as const satisfies readonly (keyof RunOptions)[];
+
 function show(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
@@ -35,6 +43,15 @@ function show(value: unknown): string {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'array';
   return typeof value;
+}
+
+/** The first own enumerable key of `value` that is not in `known`. */
+function findUnknown(value: object, known: readonly string[]): string | undefined {
+  return Object.keys(value).find((name) => !known.includes(name));
+}
+
+function knownList(known: readonly string[]): string {
+  return `known options: ${known.join(', ')}`;
 }
 
 function where(key: string | undefined): string {
@@ -74,6 +91,12 @@ export function resolveKeyOptions(
   if (override !== undefined && (typeof override !== 'object' || override === null)) {
     throw new TypeError(
       `The keys() resolver must return an object or undefined ${where(key)}, received ${show(override)}`,
+    );
+  }
+  const unknown = override === undefined ? undefined : findUnknown(override, KEY_FIELDS);
+  if (unknown !== undefined) {
+    throw new TypeError(
+      `Unknown option ${JSON.stringify(unknown)} returned by keys() ${where(key)}; ${knownList(KEY_FIELDS)}`,
     );
   }
   const merged: Record<string, unknown> = {};
@@ -148,6 +171,12 @@ export function resolvePacerOptions(options: unknown): ResolvedPacerOptions {
     throw new TypeError(`Pacer options must be an object, received ${show(options)}`);
   }
   const input = options as Record<string, unknown>;
+  const unknown = findUnknown(input, PACER_FIELDS);
+  if (unknown !== undefined) {
+    throw new TypeError(
+      `Unknown option ${JSON.stringify(unknown)} ${where(undefined)}; ${knownList(PACER_FIELDS)}`,
+    );
+  }
   const base: Record<string, unknown> = {};
   for (const field of KEY_FIELDS) base[field] = input[field];
   resolveKeyOptions(base, undefined, undefined);
@@ -176,6 +205,12 @@ export function validateRunArgs(fn: unknown, options: unknown, key: string): Val
   if (options === undefined) return { signal: undefined, priority: 0 };
   if (typeof options !== 'object' || options === null) {
     throw new TypeError(`${at}: expected options to be an object, received ${show(options)}`);
+  }
+  const unknown = findUnknown(options, RUN_FIELDS);
+  if (unknown !== undefined) {
+    throw new TypeError(
+      `${at}: unknown option ${JSON.stringify(unknown)}; ${knownList(RUN_FIELDS)}`,
+    );
   }
   const { signal, priority } = options as Record<keyof RunOptions, unknown>;
   if (signal !== undefined) {

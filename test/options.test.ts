@@ -99,6 +99,17 @@ describe('resolveKeyOptions', () => {
     ).not.toThrow();
   });
 
+  it('rejects unknown fields in a resolver result, including pacer-only ones', () => {
+    expect(() => resolveKeyOptions(base, { maxConcurent: 2 }, 'api')).toThrow(
+      new TypeError(
+        'Unknown option "maxConcurent" returned by keys() for key "api"; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, detector',
+      ),
+    );
+    expect(() => resolveKeyOptions(base, { evictIdleAfterMs: 5 }, 'api')).toThrow(
+      'Unknown option "evictIdleAfterMs" returned by keys()',
+    );
+  });
+
   it('rejects a resolver result that is not an object', () => {
     expect(() => resolveKeyOptions(base, 5, 'k')).toThrow(TypeError);
     expect(() => resolveKeyOptions(base, null, 'k')).toThrow('keys() resolver');
@@ -112,6 +123,22 @@ describe('resolvePacerOptions', () => {
     );
     expect(() => resolvePacerOptions(undefined)).toThrow(TypeError);
     expect(() => resolvePacerOptions('x')).toThrow(TypeError);
+  });
+
+  it('rejects unknown options before checking values', () => {
+    expect(() => resolvePacerOptions({ limt: 1, intervalMs: 1000 })).toThrow(
+      new TypeError(
+        'Unknown option "limt" in Pacer options; known options: limit, intervalMs, maxConcurrent, maxQueueSize, overflow, pauseOnRetryAfter, maxRetryAfterMs, detector, keys, evictIdleAfterMs',
+      ),
+    );
+    expect(() => resolvePacerOptions({ ...base, interval: 5 })).toThrow(
+      'Unknown option "interval"',
+    );
+    // Symbol keys and inherited properties are not options.
+    const withExtras = Object.assign(Object.create({ inherited: 1 }) as object, base, {
+      [Symbol('tag')]: 1,
+    });
+    expect(() => resolvePacerOptions(withExtras)).not.toThrow();
   });
 
   it('validates keys and evictIdleAfterMs', () => {
@@ -148,9 +175,20 @@ describe('validateRunArgs', () => {
     ['priority', one, { priority: Infinity }, RangeError],
     ['priority', one, { priority: 2 ** 53 }, RangeError],
     ['priority', one, { priority: '1' }, RangeError],
+    ['option name', one, { singal: undefined }, TypeError],
   ] as const)('rejects bad %s', (_name, fn, options, Kind) => {
     expect(() => validateRunArgs(fn, options, 'api')).toThrow(Kind);
     expect(() => validateRunArgs(fn, options, 'api')).toThrow('run() for key "api"');
+  });
+});
+
+describe('validateRunArgs unknown options', () => {
+  it('names the unknown option and the known ones', () => {
+    expect(() => validateRunArgs(one, { prority: 1 }, 'api')).toThrow(
+      new TypeError(
+        'run() for key "api": unknown option "prority"; known options: signal, priority',
+      ),
+    );
   });
 });
 
