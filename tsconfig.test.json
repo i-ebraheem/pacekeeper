@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": {
+      "@iebraheem/pacekeeper": ["./src/index.ts"],
+      "@iebraheem/pacekeeper/fetch": ["./src/fetch.ts"],
+      "@iebraheem/pacekeeper/axios": ["./src/axios.ts"]
+    }
+  },
+  "include": ["src", "test", "examples", "scripts/**/*.ts", "*.config.ts"],
+  "exclude": ["scripts/smoke/deno.ts"]
+}

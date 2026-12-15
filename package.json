@@ -1,0 +1,49 @@
+{
+  "name": "@iebraheem/pacekeeper",
+  "version": "0.0.0",
+  "description": "Pace outgoing calls under rolling-window and concurrency limits, per key, with Retry-After pauses.",
+  "keywords": [
+    "rate-limit",
+    "rate-limiter",
+    "throttle",
+    "pacer",
+    "queue",
+    "concurrency",
+    "retry-after",
+    "429",
+    "fetch",
+    "axios"
+  ],
+  "license": "MIT",
+  "author": "ebraheem",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
