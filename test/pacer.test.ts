@@ -281,3 +281,51 @@ describe('Pacer', () => {
     });
   });
 });
+
+describe('wrap()', () => {
+  it('runs every call of the wrapped function through the pacer', async () => {
+    const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+    const seen: [number, string][] = [];
+    const add = pacer.key('a').wrap((x: number, y: string) => {
+      seen.push([x, y]);
+      return `${y}${String(x)}`;
+    });
+    const first = add(1, 'a');
+    const second = add(2, 'b');
+    await expect(first).resolves.toBe('a1');
+    expect(seen).toEqual([[1, 'a']]);
+    await clock.advance(1000);
+    await expect(second).resolves.toBe('b2');
+    expect(pacer.key('a').stats().startsInWindow).toBe(1);
+  });
+
+  it('uses the default key and applies wrap options to each call', async () => {
+    const { pacer, events } = makePacer({ limit: 5, intervalMs: 1000 });
+    const double = pacer.wrap((x: number) => Promise.resolve(x * 2), { priority: 3 });
+    await expect(double(21)).resolves.toBe(42);
+    expect(events.find((e) => e.event === 'queued')?.payload).toMatchObject({
+      key: '',
+      priority: 3,
+    });
+  });
+
+  it('validates arguments at wrap time and rejects timeoutMs', () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    expect(() => pacer.wrap(5 as never)).toThrow(
+      new TypeError('wrap() for key "": expected fn to be a function, received 5'),
+    );
+    expect(() => pacer.key('a').wrap(() => 1, { priority: 1.5 })).toThrow(RangeError);
+    expect(() => pacer.wrap(() => 1, { timeoutMs: 5 } as never)).toThrow(
+      new TypeError(
+        'wrap() for key "": timeoutMs is not supported, because a wrapped function does not receive the signal; use run() instead',
+      ),
+    );
+  });
+
+  it('rejects calls after dispose()', async () => {
+    const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+    const fn = pacer.wrap(() => 1);
+    await pacer.dispose();
+    await expect(fn()).rejects.toBeInstanceOf(DisposedError);
+  });
+});

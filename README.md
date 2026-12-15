@@ -33,6 +33,17 @@ the request that started 1000 ms before it leaves the window. No 1000 ms span
 contains more than 10 starts. Every promise resolves with its own `Response`,
 unchanged, including 429 responses.
 
+To pace a function you call in many places, wrap it once:
+
+```ts
+const getUser = pacer.key('api.example.com').wrap((id: string) => fetch(`/users/${id}`));
+await getUser('42'); // same as api.run(() => fetch('/users/42'))
+```
+
+A wrapped function receives only its own arguments, not the call's
+`signal`, so `wrap()` accepts `signal` and `priority` but not `timeoutMs`;
+use `run()` when `fn` needs the signal.
+
 ## How counting works
 
 The limit counts **starts**, not running calls. Each call counts once, at the

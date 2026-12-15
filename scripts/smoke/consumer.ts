@@ -20,6 +20,9 @@ const options: PacerOptions = {
   intervalMs: 1000,
   maxConcurrent,
   detector: fetchDetector({ statuses: undefined }),
+  pauseOnRetryAfter: true,
+  fallbackPauseMs: 5000,
+  pauseOnQuotaExhausted: true,
 };
 const runOptions: RunOptions = { signal, priority: undefined };
 
@@ -29,9 +32,15 @@ export async function consumer(): Promise<number> {
   const other = new Pacer({ limit: 1, intervalMs: 1, detector: axiosDetector() });
   await other.dispose();
   try {
-    return await pacer.key('api.example.com').run(({ signal: s }) => (s ? 1 : 2), runOptions);
+    const api = pacer.key('api.example.com');
+    const length = api.wrap((text: string) => text.length, { priority: undefined });
+    const n: number = await length('abc');
+    const timed = await api.run(({ signal: s }) => (s ? 1 : 2), { ...runOptions, timeoutMs: 500 });
+    return n + timed;
   } catch (error) {
-    if (isPacekeeperError(error, 'ERR_QUEUE_FULL')) return 0;
+    if (isPacekeeperError(error, 'ERR_QUEUE_FULL') || isPacekeeperError(error, 'ERR_TIMEOUT')) {
+      return 0;
+    }
     throw error;
   }
 }

@@ -574,6 +574,11 @@ options and the clock.
   `index.d.ts` and `index.d.cts` through `banner` (the bundler drops
   triple-slash directives written in `src`). Without it, a consumer whose
   `lib` predates ESNext gets errors inside our declarations.
+- **`wrap(fn, options)`** (on the pacer and on handles) validates `fn` and
+  the options once, with `wrap()` in messages, and rejects `timeoutMs`
+  because the wrapped function never receives the signal. Each call of the
+  returned function goes through `#run` with `() => fn(...args)`, so calls
+  after `dispose()` reject instead of throwing.
 - **`key(k)`** returns a new handle object each time (handles are cheap and
   hold nothing). Every handle method looks the lane up by key on each call,
   so a handle keeps working after its lane was evicted. `stats`, `onIdle`,

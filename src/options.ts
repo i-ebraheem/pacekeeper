@@ -230,15 +230,25 @@ export interface ValidRunArgs {
   timeoutMs: number | undefined;
 }
 
-/** Validate `run(fn, options)`. Throws TypeError or RangeError. */
-export function validateRunArgs(fn: unknown, options: unknown, key: string): ValidRunArgs {
-  const at = `run() for key ${JSON.stringify(key)}`;
+/** Validate `run(fn, options)` (or `wrap`). Throws TypeError or RangeError. */
+export function validateRunArgs(
+  fn: unknown,
+  options: unknown,
+  key: string,
+  method: 'run' | 'wrap' = 'run',
+): ValidRunArgs {
+  const at = `${method}() for key ${JSON.stringify(key)}`;
   if (typeof fn !== 'function') {
     throw new TypeError(`${at}: expected fn to be a function, received ${show(fn)}`);
   }
   if (options === undefined) return { signal: undefined, priority: 0, timeoutMs: undefined };
   if (typeof options !== 'object' || options === null) {
     throw new TypeError(`${at}: expected options to be an object, received ${show(options)}`);
+  }
+  if (method === 'wrap' && (options as { timeoutMs?: unknown }).timeoutMs !== undefined) {
+    throw new TypeError(
+      `${at}: timeoutMs is not supported, because a wrapped function does not receive the signal; use run() instead`,
+    );
   }
   const unknown = findUnknown(options, RUN_FIELDS);
   if (unknown !== undefined) {

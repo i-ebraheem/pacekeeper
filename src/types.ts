@@ -56,6 +56,15 @@ export interface RunOptions {
   timeoutMs?: number | undefined;
 }
 
+/**
+ * Options for `wrap()`: like `RunOptions` without `timeoutMs`, because a
+ * wrapped function never receives the signal a timeout would abort.
+ */
+export type WrapOptions = Omit<RunOptions, 'timeoutMs'>;
+
+/** A function whose every call goes through `run()`. */
+export type WrappedFn<A extends unknown[], T> = (...args: A) => Promise<T>;
+
 export interface PacerStats {
   key: string;
   queued: number;
@@ -96,6 +105,14 @@ export interface PacerEvents {
 export interface KeyHandle {
   readonly key: string;
   run<T>(fn: RunFn<T>, options?: RunOptions): Promise<T>;
+  /**
+   * Return a function that runs `fn(...args)` through `run()` on this key
+   * each time it is called. Throws TypeError or RangeError for bad arguments.
+   */
+  wrap<A extends unknown[], T>(
+    fn: (...args: A) => T | PromiseLike<T>,
+    options?: WrapOptions,
+  ): WrappedFn<A, T>;
   /** Zeros if the key has no state; never creates it. */
   stats(): PacerStats;
   /** Resolves at once if the key has no state. */

@@ -16,6 +16,8 @@ import type {
   PacerStats,
   RunFn,
   RunOptions,
+  WrapOptions,
+  WrappedFn,
 } from './types.js';
 
 /** Key used by `pacer.run()`. */
@@ -76,6 +78,18 @@ export class Pacer {
     return this.#run(DEFAULT_KEY, fn, options);
   }
 
+  /**
+   * Return a function that runs `fn(...args)` through `run()` on the default
+   * key each time it is called. Throws TypeError or RangeError for bad
+   * arguments; calls after dispose() reject with DisposedError.
+   */
+  wrap<A extends unknown[], T>(
+    fn: (...args: A) => T | PromiseLike<T>,
+    options?: WrapOptions,
+  ): WrappedFn<A, T> {
+    return this.#wrap(DEFAULT_KEY, fn, options);
+  }
+
   /** A handle for `key`. Throws TypeError for a non-string, DisposedError after dispose(). */
   key(key: string): KeyHandle {
     if (typeof key !== 'string') {
@@ -85,6 +99,10 @@ export class Pacer {
     return {
       key,
       run: <T>(fn: RunFn<T>, options?: RunOptions): Promise<T> => this.#run(key, fn, options),
+      wrap: <A extends unknown[], T>(
+        fn: (...args: A) => T | PromiseLike<T>,
+        options?: WrapOptions,
+      ): WrappedFn<A, T> => this.#wrap(key, fn, options),
       stats: () => this.#lanes.get(key)?.stats() ?? emptyStats(key),
       onIdle: () => this.#disposePromise ?? this.#lanes.get(key)?.onIdle() ?? Promise.resolve(),
       pause: (options: { forMs: number }) => {
@@ -158,6 +176,15 @@ export class Pacer {
       return Promise.reject(error as Error);
     }
     return lane.run(fn, args.signal, args.priority, args.timeoutMs);
+  }
+
+  #wrap<A extends unknown[], T>(
+    key: string,
+    fn: (...args: A) => T | PromiseLike<T>,
+    options: WrapOptions | undefined,
+  ): WrappedFn<A, T> {
+    validateRunArgs(fn, options, key, 'wrap');
+    return (...args: A) => this.#run(key, () => fn(...args), options);
   }
 
   /** The lane for `key`, created (and its options resolved) on first use. */
