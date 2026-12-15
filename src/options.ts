@@ -37,7 +37,11 @@ const PACER_FIELDS = [
   'evictIdleAfterMs',
 ] as const satisfies readonly (keyof PacerOptions)[];
 
-const RUN_FIELDS = ['signal', 'priority'] as const satisfies readonly (keyof RunOptions)[];
+const RUN_FIELDS = [
+  'signal',
+  'priority',
+  'timeoutMs',
+] as const satisfies readonly (keyof RunOptions)[];
 
 function show(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
@@ -223,6 +227,7 @@ export function resolvePacerOptions(options: unknown): ResolvedPacerOptions {
 export interface ValidRunArgs {
   signal: AbortSignal | undefined;
   priority: number;
+  timeoutMs: number | undefined;
 }
 
 /** Validate `run(fn, options)`. Throws TypeError or RangeError. */
@@ -231,7 +236,7 @@ export function validateRunArgs(fn: unknown, options: unknown, key: string): Val
   if (typeof fn !== 'function') {
     throw new TypeError(`${at}: expected fn to be a function, received ${show(fn)}`);
   }
-  if (options === undefined) return { signal: undefined, priority: 0 };
+  if (options === undefined) return { signal: undefined, priority: 0, timeoutMs: undefined };
   if (typeof options !== 'object' || options === null) {
     throw new TypeError(`${at}: expected options to be an object, received ${show(options)}`);
   }
@@ -241,7 +246,7 @@ export function validateRunArgs(fn: unknown, options: unknown, key: string): Val
       `${at}: unknown option ${JSON.stringify(unknown)}; ${knownList(RUN_FIELDS)}`,
     );
   }
-  const { signal, priority } = options as Record<keyof RunOptions, unknown>;
+  const { signal, priority, timeoutMs } = options as Record<keyof RunOptions, unknown>;
   if (signal !== undefined) {
     const s = signal as Record<string, unknown> | null;
     if (
@@ -259,9 +264,18 @@ export function validateRunArgs(fn: unknown, options: unknown, key: string): Val
       `${at}: expected priority to be a safe integer, received ${show(priority)}`,
     );
   }
+  if (
+    timeoutMs !== undefined &&
+    (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)
+  ) {
+    throw new RangeError(
+      `${at}: expected timeoutMs to be a finite number greater than 0, received ${show(timeoutMs)}`,
+    );
+  }
   return {
     signal: signal as AbortSignal | undefined,
     priority: (priority as number | undefined) ?? 0,
+    timeoutMs,
   };
 }
 

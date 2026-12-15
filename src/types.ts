@@ -48,6 +48,12 @@ export interface RunOptions {
   signal?: AbortSignal | undefined;
   /** Safe integer. Higher starts first; default 0. */
   priority?: number | undefined;
+  /**
+   * Abort the signal passed to `fn` this many milliseconds after the call
+   * starts, with a `TimeoutError` as the reason. `fn` decides what to do;
+   * the call's result is never changed. Finite, greater than 0. Default: none.
+   */
+  timeoutMs?: number | undefined;
 }
 
 export interface PacerStats {

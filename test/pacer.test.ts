@@ -38,6 +38,22 @@ describe('Pacer', () => {
     await expect(pacer.run(() => 1, { signal: undefined, priority: undefined })).resolves.toBe(1);
   });
 
+  it('passes timeoutMs through to the call', async () => {
+    const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+    const call = pacer.key('a').run(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(signal.reason as Error);
+          });
+        }),
+      { timeoutMs: 50 },
+    );
+    const settled = call.catch((error: unknown) => error);
+    await clock.advance(50);
+    expect(isPacekeeperError(await settled, 'ERR_TIMEOUT')).toBe(true);
+  });
+
   it('works with the system clock', async () => {
     const pacer = new Pacer({ limit: 2, intervalMs: 50 });
     const t0 = performance.now();

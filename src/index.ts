@@ -6,6 +6,7 @@ export {
   isPacekeeperError,
   PacekeeperError,
   QueueFullError,
+  TimeoutError,
   type PacekeeperErrorCode,
 } from './errors.js';
 export type {

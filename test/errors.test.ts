@@ -6,6 +6,7 @@ import {
   isPacekeeperError,
   PacekeeperError,
   QueueFullError,
+  TimeoutError,
 } from '../src/errors.js';
 
 describe('error classes', () => {
@@ -24,6 +25,12 @@ describe('error classes', () => {
     ],
     [new ClearedError('api'), 'ClearedError', 'ERR_CLEARED', 'Queue cleared for key "api"'],
     [new DisposedError(), 'DisposedError', 'ERR_DISPOSED', 'Pacer is disposed'],
+    [
+      new TimeoutError('api', 500),
+      'TimeoutError',
+      'ERR_TIMEOUT',
+      'Call for key "api" timed out after 500 ms',
+    ],
   ])('%s has name, code and message', (error, name, code, message) => {
     expect(error).toBeInstanceOf(PacekeeperError);
     expect(error).toBeInstanceOf(Error);

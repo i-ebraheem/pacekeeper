@@ -215,6 +215,9 @@ describe('validateRunArgs', () => {
     ['priority', one, { priority: 2 ** 53 }, RangeError],
     ['priority', one, { priority: '1' }, RangeError],
     ['option name', one, { singal: undefined }, TypeError],
+    ['timeoutMs', one, { timeoutMs: 0 }, RangeError],
+    ['timeoutMs', one, { timeoutMs: Infinity }, RangeError],
+    ['timeoutMs', one, { timeoutMs: '5' }, RangeError],
   ] as const)('rejects bad %s', (_name, fn, options, Kind) => {
     expect(() => validateRunArgs(fn, options, 'api')).toThrow(Kind);
     expect(() => validateRunArgs(fn, options, 'api')).toThrow('run() for key "api"');
@@ -225,7 +228,7 @@ describe('validateRunArgs unknown options', () => {
   it('names the unknown option and the known ones', () => {
     expect(() => validateRunArgs(one, { prority: 1 }, 'api')).toThrow(
       new TypeError(
-        'run() for key "api": unknown option "prority"; known options: signal, priority',
+        'run() for key "api": unknown option "prority"; known options: signal, priority, timeoutMs',
       ),
     );
   });

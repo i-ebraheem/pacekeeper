@@ -174,7 +174,9 @@ interface Clock {
 - `PacekeeperError extends Error` with a readonly `code` and a brand property
   under `Symbol.for('pacekeeper.error')`. `name` is set from `new.target.name`.
 - Subclasses: `QueueFullError(key, size)`, `DroppedError(key)`,
-  `ClearedError(key)`, `DisposedError()`. Their messages are fixed and tested
+  `ClearedError(key)`, `DisposedError()`, `TimeoutError(key, timeoutMs)`.
+  `TimeoutError` is never a rejection the pacer creates; it is the abort
+  reason of a timed-out call's signal. Their messages are fixed and tested
   word for word in `test/errors.test.ts`. Changing a message is a visible
   change; note it in the CHANGELOG.
 - **`isPacekeeperError(value, code?)`** checks the brand, not `instanceof`.
@@ -422,6 +424,12 @@ change.
 
 - `#start` detaches the call from its signal (aborting a running call does
   nothing to the lane), records the start, emits `started`, then defers `fn`.
+- **`timeoutMs`.** `#runSignal` builds the signal `fn` receives. Without
+  `timeoutMs` it is the caller's signal, unchanged. With it, it is a new
+  `AbortController`'s signal, aborted by an **unref'd** clock timer (reason
+  `TimeoutError`) or by the caller's signal (its reason, forwarded). The
+  timer and the forwarding listener are removed in `#finish` through
+  `call.cleanup`. Waiting time in the queue does not count.
 - `#finish` runs in this order: **detect → settle caller → decrement
   `inFlight` → emit `done` → `#checkDisposed` → `#pump`**. Detection comes
   first so a caller that retries as soon as its promise rejects already finds

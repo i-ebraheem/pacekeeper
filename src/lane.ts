@@ -1,6 +1,12 @@
 import type { Clock, TimerHandle } from './clock.js';
 import { resolveRetryAfterMs, type Detector, type Outcome } from './detect.js';
-import { ClearedError, DisposedError, DroppedError, QueueFullError } from './errors.js';
+import {
+  ClearedError,
+  DisposedError,
+  DroppedError,
+  QueueFullError,
+  TimeoutError,
+} from './errors.js';
 import type { ResolvedKeyOptions } from './options.js';
 import { PriorityQueue, type Entry } from './queue.js';
 import type { CallResult, PacerEvents, PacerStats, PauseReason, RunFn } from './types.js';
@@ -24,6 +30,9 @@ interface Call {
   fn: RunFn<unknown>;
   signal: AbortSignal | undefined;
   priority: number;
+  timeoutMs: number | undefined;
+  /** Clears the timeout timer and listener of a running call. */
+  cleanup: (() => void) | undefined;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
   queuedAt: number;
@@ -97,7 +106,12 @@ export class Lane {
   // ---------------------------------------------------------------- calls
 
   /** Queue `fn`. Arguments must already be validated. Never throws. */
-  run<T>(fn: RunFn<T>, signal: AbortSignal | undefined, priority: number): Promise<T> {
+  run<T>(
+    fn: RunFn<T>,
+    signal: AbortSignal | undefined,
+    priority: number,
+    timeoutMs?: number,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this.#disposed) {
         reject(new DisposedError());
@@ -118,6 +132,8 @@ export class Lane {
         fn,
         signal,
         priority,
+        timeoutMs,
+        cleanup: undefined,
         resolve: resolve as (value: unknown) => void,
         reject,
         queuedAt: now,
@@ -184,10 +200,11 @@ export class Lane {
       waitMs: now - call.queuedAt,
       inFlight: this.#inFlight,
     });
+    const signal = this.#runSignal(call);
     // Defer fn to a microtask so it never runs inside run(), and so a
     // synchronous throw becomes a rejection.
     Promise.resolve()
-      .then(() => call.fn({ signal: call.signal }))
+      .then(() => call.fn({ signal }))
       .then(
         (value: unknown) => {
           this.#finish(call, 'fulfilled', value);
@@ -198,7 +215,36 @@ export class Lane {
       );
   }
 
+  /**
+   * The signal `fn` receives: the caller's, or, with `timeoutMs`, one that
+   * also aborts with a TimeoutError when the time runs out.
+   */
+  #runSignal(call: Call): AbortSignal | undefined {
+    const { timeoutMs, signal: outer } = call;
+    if (timeoutMs === undefined) return outer;
+    const controller = new AbortController();
+    const onOuterAbort = (): void => {
+      controller.abort(outer?.reason);
+    };
+    outer?.addEventListener('abort', onOuterAbort, { once: true });
+    // Unref'd: while fn waits on real I/O, that I/O keeps the process alive.
+    const handle = this.#clock.setTimer(
+      () => {
+        controller.abort(new TimeoutError(this.key, timeoutMs));
+      },
+      timeoutMs,
+      { ref: false },
+    );
+    call.cleanup = () => {
+      this.#clock.clearTimer(handle);
+      outer?.removeEventListener('abort', onOuterAbort);
+    };
+    return controller.signal;
+  }
+
   #finish(call: Call, result: 'fulfilled' | 'rejected', value: unknown): void {
+    call.cleanup?.();
+    call.cleanup = undefined;
     const now = this.#clock.now();
     // Detect before settling, so a retry the caller makes at once finds the key paused.
     this.#detect(result === 'fulfilled' ? { ok: true, value } : { ok: false, error: value }, now);

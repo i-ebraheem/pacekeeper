@@ -157,7 +157,7 @@ export class Pacer {
     } catch (error) {
       return Promise.reject(error as Error);
     }
-    return lane.run(fn, args.signal, args.priority);
+    return lane.run(fn, args.signal, args.priority, args.timeoutMs);
   }
 
   /** The lane for `key`, created (and its options resolved) on first use. */

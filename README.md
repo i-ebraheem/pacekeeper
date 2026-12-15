@@ -108,7 +108,16 @@ controller.abort();
 
 - Aborting a **queued** call removes it; it rejects with `signal.reason` and
   counts as no start. Aborting a **running** call does not stop it: `fn`
-  receives the same `signal` and decides what to do.
+  receives the signal and decides what to do.
+- `timeoutMs` aborts the signal `fn` receives that many milliseconds after the
+  call **starts** (queue time does not count), with a `TimeoutError` as the
+  reason. `fetch` and axios then reject with that error. A `fn` that ignores
+  its signal keeps running, and its result is passed back unchanged.
+
+  ```ts
+  await pacer.run(({ signal }) => fetch(url, { signal }), { timeoutMs: 10_000 });
+  ```
+
 - `maxQueueSize` (default `Infinity`, per key) bounds the queue. When it is
   full, `overflow: 'reject'` (default) rejects the new call with
   `QueueFullError`. `overflow: 'drop-oldest'` removes the oldest call of the
@@ -290,6 +299,7 @@ process alive.
 | `DroppedError`   | `ERR_DROPPED`    | a queued call is removed by `drop-oldest`      |
 | `ClearedError`   | `ERR_CLEARED`    | a queued call is removed by `clearQueue()`     |
 | `DisposedError`  | `ERR_DISPOSED`   | the pacer is or becomes disposed               |
+| `TimeoutError`   | `ERR_TIMEOUT`    | the abort reason when `timeoutMs` runs out     |
 
 All extend `PacekeeperError`. Use `isPacekeeperError(err, 'ERR_QUEUE_FULL')`
 rather than `instanceof`: an app can load both the ES module and CommonJS
@@ -323,8 +333,8 @@ options.
   restarts.
 - **Retries or backoff.** You decide whether to retry.
 - **Progress if `fn` never settles.** Its caller, `onIdle()` and `dispose()`
-  wait forever, and with `maxConcurrent` the calls behind it do too. Put a
-  timeout in `fn` (it receives the call's `signal`).
+  wait forever, and with `maxConcurrent` the calls behind it do too. Pass
+  `timeoutMs` and let `fn` honour its `signal` (as `fetch` and axios do).
 
 ## Costs and limits
 

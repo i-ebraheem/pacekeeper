@@ -1,6 +1,7 @@
 const BRAND = Symbol.for('pacekeeper.error');
 
-export type PacekeeperErrorCode = 'ERR_QUEUE_FULL' | 'ERR_DROPPED' | 'ERR_CLEARED' | 'ERR_DISPOSED';
+export type PacekeeperErrorCode =
+  'ERR_QUEUE_FULL' | 'ERR_DROPPED' | 'ERR_CLEARED' | 'ERR_DISPOSED' | 'ERR_TIMEOUT';
 
 /** Base class of every error this library creates. */
 export class PacekeeperError extends Error {
@@ -39,6 +40,13 @@ export class ClearedError extends PacekeeperError {
 export class DisposedError extends PacekeeperError {
   constructor() {
     super('ERR_DISPOSED', 'Pacer is disposed');
+  }
+}
+
+/** A running call reached its `timeoutMs`; used as the abort reason of its signal. */
+export class TimeoutError extends PacekeeperError {
+  constructor(key: string, timeoutMs: number) {
+    super('ERR_TIMEOUT', `Call for key "${key}" timed out after ${String(timeoutMs)} ms`);
   }
 }
 
