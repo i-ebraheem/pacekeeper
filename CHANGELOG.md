@@ -7,6 +7,13 @@ versions may contain breaking changes; they are listed here.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Fixed
+
+- Repository, homepage and issue links point to
+  `github.com/i-ebraheem/pacekeeper`, the repository's new address.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
@@ -26,6 +33,9 @@ versions may contain breaking changes; they are listed here.
 - Typed events, `stats()`, `onIdle()`, `clearQueue()` and `dispose()` (also
   `Symbol.asyncDispose`).
 - Error classes with stable `code`s and `isPacekeeperError()`.
+- Unknown option names (in the constructor, `keys` resolver results, `run()`
+  options and detector options) are rejected with a `TypeError`.
 
-[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/i-ebraheem/pacekeeper/releases/tag/v0.1.0
