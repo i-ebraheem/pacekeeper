@@ -91,17 +91,83 @@ so two parts of a program cannot configure one key differently. The resolver
 may return only per-key options; `keys` and `evictIdleAfterMs` apply to the
 whole pacer.
 
+`keys` is a function, not a table of keys. Keys are never declared in advance:
+any string works, and the resolver is asked for that key's settings when its
+state is created. For a fixed list, look the key up in an object:
+
+```ts
+import { Pacer, type KeyOptions } from '@iebraheem/pacekeeper';
+
+const limits: Record<string, Partial<KeyOptions>> = {
+  'api.github.com': { limit: 80, intervalMs: 60_000 },
+  'slow.example.com': { limit: 1, maxConcurrent: 1 },
+};
+const pacer = new Pacer({ limit: 10, intervalMs: 1000, keys: (k) => limits[k] });
+```
+
 When several endpoints share one quota, send them all through one key, for
 example `pacer.key('api.github.com')`. Nesting one pacer inside another does
 not keep either limit exact.
 
-**Removing unused keys.** A key's state is removed when nothing is queued or
-running, no pause is active, its newest start is at least `intervalMs` old,
-and it has been unused for `evictIdleAfterMs` (default 60 000 ms; `Infinity`
-keeps keys forever). Using the key again creates fresh state. Because the
-newest start must have left the window first, removal never allows more than
-`limit` starts in a window. The `''` key is never removed. A `KeyHandle` keeps
-working across removals.
+### Key lifecycle
+
+Four separate things are involved:
+
+| Piece       | What it is                                                                                   | How long it lives                                                    |
+| ----------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Pacer       | The object from `new Pacer()`: options, the `keys` resolver, listeners and a table of states | Until `dispose()` or the end of the process                          |
+| Key         | A string such as `'api.github.com'`; only a name                                             | Any string can be used at any time                                   |
+| Key state   | The bookkeeping for one key, stored in the pacer's table under its name                      | Created on first use, removed when unused, created again on next use |
+| `KeyHandle` | What `pacer.key(k)` returns; it remembers the pacer and the name, nothing else               | As long as you keep it                                               |
+
+A key's state holds its queue, the log of its last `limit` start times, the
+number of running calls, its pauses (manual, `Retry-After`, quota), its
+resolved options, and one timer.
+
+**Created.** The first `run()` (or `pause()`) on a key with no state creates
+it: the pacer calls `keys(k)`, merges the result into the base options and
+stores the state. `stats()`, `onIdle()`, `resume()`, `clearPause()`,
+`clearQueue()` and `pacer.key(k)` itself never create state; `stats()` returns
+zeros instead.
+
+**Removed.** A key's state is removed once all of these are true:
+
+- nothing is queued or running on it,
+- no pause is active,
+- its newest start is at least `intervalMs` old,
+- nothing has started or finished on it for `evictIdleAfterMs` (default
+  60 000 ms).
+
+Using the key before then pushes removal back. With `limit: 2, intervalMs:
+1000` and a last call that finishes at 5 s, the state is removed at 65 s.
+
+**Created again.** The next `run()` on that key creates fresh state, calling
+`keys(k)` again, so settings that come from changing config are picked up then.
+Your code does nothing special: there is no need to check whether a key exists
+or to register it again.
+
+Removal never changes how calls are paced. By then the queue is empty, no
+pause is active (a `Retry-After` is never forgotten), and every recorded start
+is older than `intervalMs`, so none still counts against the limit. A fresh
+state makes the same decisions the old one would have. What disappears is the
+key's entry in `pacer.stats()`; the pacer keeps no lifetime totals either way,
+so count calls or 429s from events if you need them.
+
+A `KeyHandle` looks its key up on every call, so one created at startup keeps
+working across removals:
+
+```ts
+const github = pacer.key('api.github.com'); // once, at startup
+
+await github.run(() => fetch(a)); // creates the state
+// ... unused for a while: the state is removed ...
+await github.run(() => fetch(b)); // creates it again; same handle, same settings
+```
+
+Exceptions: the `''` key (used by `pacer.run()`) is never removed;
+`evictIdleAfterMs: Infinity` keeps every key's state until `dispose()`, which
+only suits a small, fixed set of keys; and `dispose()` removes everything for
+good.
 
 Derive keys from a bounded set (hosts you call), not from untrusted input: each
 key holds a queue, a start log and a timer.
