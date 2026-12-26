@@ -2,7 +2,8 @@
 
 Thanks for helping. This file covers setup, the day-to-day workflow, the
 rules a change must follow, and how releases work. For how the code works,
-read [docs/internals.md](docs/internals.md) first.
+read [docs/internals.md](docs/internals.md) first. New to the project? Open
+`docs/onboarding/index.html` in a browser: it explains the code line by line.
 
 ## Requirements
 
@@ -59,7 +60,7 @@ src/        library source; see docs/internals.md for each module
 test/       unit, property and integration tests; test/helpers holds the harnesses
 examples/   user-style examples, exercised by test/examples.test.ts
 scripts/    smoke tests and the browser check
-docs/       internals guide and the design document
+docs/       internals guide, the design document and the newcomer guide
 ```
 
 ## Rules for changes
@@ -143,6 +144,8 @@ it('starts the second call one window later', async () => {
   Removed).
 - Changes to internals update [docs/internals.md](docs/internals.md) in the
   same pull request.
+- Changes to code the newcomer guide explains update its notes in the same pull
+  request; see [docs/onboarding](docs/onboarding/README.md).
 - Error messages are tested word for word; changing one is a visible change.
 
 ## Commits and pull requests
