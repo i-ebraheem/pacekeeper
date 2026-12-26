@@ -1,0 +1,45 @@
+{
+  "id": "pacekeeper-js:",
+  "name": "pacekeeper training guide (JavaScript)",
+  "bib": "JS",
+  "skip": ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "package-lock.json"],
+  "courses": [
+    {
+      "title": "Lap 1: the small parts",
+      "blurb": "Eight files that each do one thing. Nothing here depends on the big ones.",
+      "files": ["src/types.ts", "src/errors.ts", "src/clock.ts", "src/window.ts", "src/queue.ts", "src/emitter.ts", "src/detect.ts", "src/options.ts"]
+    },
+    {
+      "title": "Lap 2: the engine",
+      "blurb": "The lane and the pacer, where the small parts work together. Go slowly here.",
+      "files": ["src/lane.ts", "src/pacer.ts", "src/index.ts", "src/fetch.ts", "src/axios.ts"]
+    },
+    {
+      "title": "Lap 3: using it",
+      "blurb": "Two complete programs you can copy from.",
+      "files": ["examples/fetch.ts", "examples/axios.ts"]
+    },
+    {
+      "title": "Lap 4: the tests",
+      "blurb": "Each test name is a sentence about what the library promises.",
+      "files": [
+        "test/helpers/deferred.ts", "test/helpers/manual-clock.ts", "test/helpers/lane.ts", "test/helpers/pacer.ts",
+        "test/window.test.ts", "test/queue.test.ts", "test/emitter.test.ts", "test/errors.test.ts", "test/clock.test.ts",
+        "test/detect.test.ts", "test/options.test.ts", "test/lane.start-limit.test.ts", "test/lane.concurrency.test.ts",
+        "test/lane.queue.test.ts", "test/lane.detection.test.ts", "test/lane.lifecycle.test.ts", "test/lane.timeout.test.ts",
+        "test/lane.stats.test.ts", "test/eviction.test.ts", "test/pacer.test.ts", "test/fetch.test.ts", "test/axios.test.ts",
+        "test/examples.test.ts", "test/properties.test.ts"
+      ]
+    },
+    {
+      "title": "Lap 5: build and release",
+      "blurb": "How the code is checked, built and published.",
+      "files": [
+        "package.json", "tsconfig.base.json", "tsconfig.json", "tsconfig.test.json", "tsdown.config.ts", "vitest.config.ts", "eslint.config.js",
+        "scripts/smoke/check.mjs", "scripts/smoke/run.mjs", "scripts/smoke/esm.mjs", "scripts/smoke/cjs.cjs", "scripts/smoke/consumer.ts",
+        "scripts/smoke/deno.ts", "scripts/smoke/bun.mjs", "scripts/check-browser.mjs",
+        ".github/workflows/ci.yml", ".github/workflows/release.yml", ".gitignore", ".editorconfig", ".prettierrc.json", ".prettierignore"
+      ]
+    }
+  ]
+}
