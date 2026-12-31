@@ -7,6 +7,8 @@ versions may contain breaking changes; they are listed here.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Fixed
 
 - More than `limit` functions could begin at the same moment when the program
@@ -111,7 +113,8 @@ versions may contain breaking changes; they are listed here.
 - Unknown option names (in the constructor, `keys` resolver results, `run()`
   options and detector options) are rejected with a `TypeError`.
 
-[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/i-ebraheem/pacekeeper/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/i-ebraheem/pacekeeper/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/i-ebraheem/pacekeeper/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/i-ebraheem/pacekeeper/compare/v0.1.0...v0.1.1
