@@ -56,6 +56,19 @@ describe('Lane: manual pause', () => {
     expect(starts).toEqual([{ label: 'a', at: 0 }]);
     expect(names().slice(0, 4)).toEqual(['paused', 'queued', 'resumed', 'started']);
   });
+
+  it('reports resumed when the pause ends, even if the window or maxConcurrent still blocks', async () => {
+    for (const maxConcurrent of [1, Infinity]) {
+      const { lane, clock, events } = makeLane({ limit: 1, intervalMs: 1000, maxConcurrent });
+      const gate = deferred();
+      void lane.run(() => gate.promise, undefined, 0);
+      void lane.run(() => 'waits', undefined, 0);
+      lane.pause(100);
+      await clock.advance(3000);
+      expect(events.filter((e) => e.event === 'resumed')).toMatchObject([{ at: 100 }]);
+      gate.resolve();
+    }
+  });
 });
 
 describe('Lane: Retry-After block', () => {

@@ -31,7 +31,7 @@ interface Call {
   signal: AbortSignal | undefined;
   priority: number;
   timeoutMs: number | undefined;
-  /** Aborts the signal `fn` received; set while the call runs. */
+  /** Aborts the signal `fn` receives; set from the start of the call to its end. */
   controller: AbortController | undefined;
   /** The `timeoutMs` timer of a running call. */
   timer: { handle: TimerHandle } | undefined;
@@ -39,7 +39,7 @@ interface Call {
   reject: (reason: unknown) => void;
   queuedAt: number;
   startedAt: number;
-  settled: boolean;
+  /** Its place in the queue; undefined once it has left. */
   entry: Entry<Call> | undefined;
 }
 
@@ -62,11 +62,12 @@ export class Lane {
    */
   #signals = new Map<AbortSignal, { calls: Set<Call>; onAbort: () => void }>();
   #window: StartWindow;
-  #inFlight = 0;
   /** Running calls in start order. */
   #running = new Set<Call>();
   #lastActivity: number;
   #busy = false;
+  /** Withdrawn calls whose `done` has not been emitted yet; `idle` waits for them. */
+  #unreported = 0;
   #idleWaiters: (() => void)[] = [];
 
   /** Pause end times on the monotonic clock; 0 when none. */
@@ -80,7 +81,7 @@ export class Lane {
   #disposePromise: Promise<void> | undefined;
   #resolveDispose: (() => void) | undefined;
 
-  #timer: { handle: TimerHandle } | undefined;
+  #timer: { handle: TimerHandle; at: number; ref: boolean } | undefined;
   #pumping = false;
   #pumpAgain = false;
 
@@ -97,7 +98,7 @@ export class Lane {
   }
 
   get inFlight(): number {
-    return this.#inFlight;
+    return this.#running.size;
   }
 
   get queued(): number {
@@ -118,19 +119,13 @@ export class Lane {
     timeoutMs?: number,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      if (this.#disposed) {
-        reject(new DisposedError());
-        return;
-      }
-      if (signal?.aborted === true) {
+      const now = this.#clock.now();
+      const refusal = this.#refuse(signal, priority, now);
+      if (refusal !== undefined) {
         // Aborts reject with the signal's reason unchanged, whatever it is.
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-        reject(signal.reason);
-        return;
-      }
-      const now = this.#clock.now();
-      if (!this.#hasRoomFor(priority, now)) {
-        reject(new QueueFullError(this.key, this.options.maxQueueSize));
+        reject(refusal.reason);
+        this.#checkIdle(); // it may have dropped the last call before it was refused
         return;
       }
       const call: Call = {
@@ -144,7 +139,6 @@ export class Lane {
         reject,
         queuedAt: now,
         startedAt: 0,
-        settled: false,
         entry: undefined,
       };
       call.entry = this.#queue.push(call, priority);
@@ -157,79 +151,120 @@ export class Lane {
   }
 
   /**
-   * Make room for a new call of `priority`, dropping one queued call if the
-   * overflow policy allows. Returns false when the new call must be rejected.
+   * Why a new call cannot be accepted, or undefined when it can. Drops one
+   * queued call to make room, if the overflow policy allows.
    */
-  #hasRoomFor(priority: number, now: number): boolean {
-    const { maxQueueSize, overflow } = this.options;
-    if (this.#queue.size < maxQueueSize) return true;
-    // An empty queue that can start the call at once never needs room.
-    if (this.#queue.size === 0) return this.#canStart(now);
-    const lowest = this.#queue.lowestPriority();
-    if (overflow === 'reject' || lowest === undefined || priority < lowest) return false;
-    const dropped = this.#queue.dropOldestLowest();
-    if (dropped !== undefined) {
-      this.#removeQueued(dropped.value, new DroppedError(this.key), 'dropped', now);
+  #refuse(
+    signal: AbortSignal | undefined,
+    priority: number,
+    now: number,
+  ): { reason: unknown } | undefined {
+    for (let dropped = false; ; dropped = true) {
+      if (this.#disposed) return { reason: new DisposedError() };
+      if (signal?.aborted === true) return { reason: signal.reason };
+      if (this.#hasRoom(now)) return undefined;
+      const oldest = dropped ? undefined : this.#dropFor(priority);
+      if (oldest === undefined) {
+        return { reason: new QueueFullError(this.key, this.options.maxQueueSize) };
+      }
+      this.#withdraw([oldest], () => new DroppedError(this.key));
+      this.#reportWithdrawn([oldest], 'dropped');
+      // A listener of that `done` may have disposed the lane, aborted the
+      // signal or taken the room, so check everything once more.
     }
-    return true;
   }
 
+  /** Whether one more call may wait. With `maxQueueSize: 0`, only one that starts at once. */
+  #hasRoom(now: number): boolean {
+    const { size } = this.#queue;
+    return size < this.options.maxQueueSize || (size === 0 && this.#canStart(now));
+  }
+
+  /** Take out the call that makes room for one of `priority`, if the policy allows. */
+  #dropFor(priority: number): Call | undefined {
+    const lowest = this.#queue.lowestPriority();
+    if (this.options.overflow === 'reject' || lowest === undefined || priority < lowest) {
+      return undefined;
+    }
+    return this.#queue.dropOldestLowest()?.value;
+  }
+
+  /** The three rules for a start: no pause, a free place, and room in the window. */
   #canStart(now: number): boolean {
     return (
       this.#pauseEnd() <= now &&
-      this.#inFlight < this.options.maxConcurrent &&
+      this.#running.size < this.options.maxConcurrent &&
       this.#window.nextAllowedAt(now) <= now
     );
   }
 
-  /** Reject a call that has not started and emit its `done`. */
-  #removeQueued(call: Call, reason: unknown, result: CallResult, now: number): void {
-    if (call.entry !== undefined) this.#queue.remove(call.entry);
-    call.entry = undefined;
-    this.#waiting.delete(call);
-    this.#detachSignal(call);
-    this.#settle(call, result, reason);
-    this.#emit('done', { key: this.key, result, waitMs: now - call.queuedAt, runMs: null });
+  /** Take calls that have not started out of the lane and reject them. Emits nothing. */
+  #withdraw(calls: readonly Call[], reason: () => unknown): void {
+    for (const call of calls) {
+      if (call.entry !== undefined) this.#queue.remove(call.entry);
+      call.entry = undefined;
+      this.#waiting.delete(call);
+      this.#detachSignal(call);
+      call.reject(reason());
+    }
+    this.#unreported += calls.length;
   }
 
+  /**
+   * Emit `done` for withdrawn calls. Kept apart from `#withdraw`, so that every
+   * call has left the lane before the first listener can call back into it.
+   */
+  #reportWithdrawn(calls: readonly Call[], result: CallResult): void {
+    const now = this.#clock.now();
+    for (const { queuedAt } of calls) {
+      this.#unreported--;
+      this.#emit('done', { key: this.key, result, waitMs: now - queuedAt, runMs: null });
+    }
+  }
+
+  /** Let a call go: it holds a slot and counts as running from here on. */
   #start(call: Call, now: number): void {
+    // The call stays attached to its signal: an abort now reaches this controller.
+    const controller = new AbortController();
+    call.controller = controller;
     call.entry = undefined;
-    this.#waiting.delete(call);
-    // The call stays attached to its signal: an abort now reaches its controller.
     call.startedAt = now;
-    this.#window.record(now);
-    this.#inFlight++;
+    this.#waiting.delete(call);
     this.#running.add(call);
+    this.#window.reserve();
     this.#lastActivity = now;
     this.#emit('started', {
       key: this.key,
       waitMs: now - call.queuedAt,
-      inFlight: this.#inFlight,
+      inFlight: this.#running.size,
     });
-    const signal = this.#runSignal(call);
     // Defer fn to a microtask so it never runs inside run(), and so a
     // synchronous throw becomes a rejection.
     Promise.resolve()
-      .then(() => call.fn({ signal }))
+      .then(() => this.#begin(call, controller))
       .then(
         (value: unknown) => {
-          this.#finish(call, 'fulfilled', value);
+          this.#finish(call, { ok: true, value });
         },
         (error: unknown) => {
-          this.#finish(call, 'rejected', error);
+          this.#finish(call, { ok: false, error });
         },
       );
   }
 
   /**
-   * The signal `fn` receives. Each running call gets its own controller,
-   * aborted when the caller's signal aborts (its reason is forwarded), when
-   * `timeoutMs` runs out (TimeoutError), or by `dispose({ abortRunning })`
-   * (DisposedError).
+   * Run `fn`. The window counts the start from this moment, not from `#start`:
+   * the caller may have blocked the event loop in between.
+   *
+   * `fn` receives the signal of the call's own controller, aborted when the
+   * caller's signal aborts (its reason is forwarded), when `timeoutMs` runs out
+   * (TimeoutError), or by `dispose({ abortRunning })` (DisposedError).
    */
-  #runSignal(call: Call): AbortSignal {
-    const controller = new AbortController();
-    call.controller = controller;
+  #begin(call: Call, controller: AbortController): unknown {
+    const now = this.#clock.now();
+    this.#window.commit(now);
+    // Queued calls may be waiting for this time to be known.
+    if (this.#queue.size > 0) this.#reschedule(now);
     const { timeoutMs } = call;
     if (timeoutMs !== undefined) {
       // Unref'd: while fn waits on real I/O, that I/O keeps the process alive.
@@ -242,29 +277,24 @@ export class Lane {
       );
       call.timer = { handle };
     }
-    return controller.signal;
+    return call.fn({ signal: controller.signal });
   }
 
-  /** Remove the timer and signal listener a running call holds. */
-  #releaseRunSignal(call: Call): void {
+  #finish(call: Call, outcome: Outcome): void {
     if (call.timer !== undefined) this.#clock.clearTimer(call.timer.handle);
     call.timer = undefined;
     call.controller = undefined;
     this.#detachSignal(call);
-  }
-
-  #finish(call: Call, result: 'fulfilled' | 'rejected', value: unknown): void {
-    this.#releaseRunSignal(call);
     const now = this.#clock.now();
     // Detect before settling, so a retry the caller makes at once finds the key paused.
-    this.#detect(result === 'fulfilled' ? { ok: true, value } : { ok: false, error: value }, now);
-    this.#settle(call, result, value);
-    this.#inFlight--;
+    this.#detect(outcome, now);
+    if (outcome.ok) call.resolve(outcome.value);
+    else call.reject(outcome.error);
     this.#running.delete(call);
     this.#lastActivity = now;
     this.#emit('done', {
       key: this.key,
-      result,
+      result: outcome.ok ? 'fulfilled' : 'rejected',
       waitMs: call.startedAt - call.queuedAt,
       runMs: now - call.startedAt,
     });
@@ -326,13 +356,6 @@ export class Lane {
     this.#updatePauseState(now);
   }
 
-  #settle(call: Call, result: CallResult, value: unknown): void {
-    if (call.settled) return;
-    call.settled = true;
-    if (result === 'fulfilled') call.resolve(value);
-    else call.reject(value);
-  }
-
   /** Snapshot of this key's state. */
   stats(): PacerStats {
     const now = this.#clock.now();
@@ -343,7 +366,7 @@ export class Lane {
     return {
       key: this.key,
       queued: this.#queue.size,
-      inFlight: this.#inFlight,
+      inFlight: this.#running.size,
       startsInWindow: this.#window.startsInWindow(now),
       paused,
       pauseReason: paused ? this.#pauseReason() : null,
@@ -386,12 +409,11 @@ export class Lane {
     const record = this.#signals.get(signal);
     if (record === undefined) return;
     this.#signals.delete(signal);
-    const now = this.#clock.now();
-    for (const call of [...record.calls]) {
-      // A running call has a controller: forward the abort to fn's signal.
-      if (call.controller !== undefined) call.controller.abort(signal.reason);
-      else this.#removeQueued(call, signal.reason, 'aborted', now);
-    }
+    const queued = [...record.calls].filter((call) => call.entry !== undefined);
+    this.#withdraw(queued, () => signal.reason as unknown);
+    // A running call has a controller: forward the abort to fn's signal.
+    for (const call of record.calls) call.controller?.abort(signal.reason);
+    this.#reportWithdrawn(queued, 'aborted');
     this.#pump();
   }
 
@@ -444,6 +466,7 @@ export class Lane {
 
   /** Emit `paused` when a pause starts or its end moves later, `resumed` when it ends. */
   #updatePauseState(now: number): void {
+    if (this.#disposed) return;
     const end = this.#pauseEnd();
     const reported = this.#reportedPause;
     if (end > now) {
@@ -467,16 +490,15 @@ export class Lane {
 
   /** Reject every queued call with ClearedError. */
   clearQueue(): void {
-    const now = this.#clock.now();
-    for (const entry of this.#queue.clear()) {
-      this.#removeQueued(entry.value, new ClearedError(this.key), 'cleared', now);
-    }
+    const queued = this.#queue.clear().map((entry) => entry.value);
+    this.#withdraw(queued, () => new ClearedError(this.key));
+    this.#reportWithdrawn(queued, 'cleared');
     this.#pump();
   }
 
   /** Resolves when nothing is queued or running. */
   onIdle(): Promise<void> {
-    if (this.#queue.size === 0 && this.#inFlight === 0) return Promise.resolve();
+    if (this.#queue.size === 0 && this.#running.size === 0) return Promise.resolve();
     return new Promise((resolve) => this.#idleWaiters.push(resolve));
   }
 
@@ -486,36 +508,46 @@ export class Lane {
   }
 
   /**
+   * Start nothing from now on and stop the timer. Emits nothing, so the pacer
+   * can close every lane before the first event of `dispose()`.
+   */
+  close(): void {
+    this.#disposed = true;
+    this.#clearTimer();
+  }
+
+  /**
    * Reject queued calls, stop timers, and resolve once running calls settle.
    * With `abortRunning`, also abort running calls' signals, even when a
    * dispose is already in progress. Returns the same promise every time.
    */
   dispose(abortRunning = false): Promise<void> {
-    if (abortRunning) this.abortRunning();
-    if (this.#disposePromise !== undefined) return this.#disposePromise;
-    this.#disposed = true;
-    this.#clearTimer();
-    const now = this.#clock.now();
-    for (const entry of this.#queue.clear()) {
-      this.#removeQueued(entry.value, new DisposedError(), 'disposed', now);
+    if (this.#disposePromise !== undefined) {
+      if (abortRunning) this.abortRunning();
+      return this.#disposePromise;
     }
-    this.#disposePromise = new Promise((resolve) => {
+    // Change everything before the first event: a listener may call dispose() again.
+    this.close();
+    const promise = new Promise<void>((resolve) => {
       this.#resolveDispose = resolve;
     });
+    this.#disposePromise = promise;
+    const queued = this.#queue.clear().map((entry) => entry.value);
+    this.#withdraw(queued, () => new DisposedError());
+    if (abortRunning) this.abortRunning();
+    this.#reportWithdrawn(queued, 'disposed');
     this.#checkDisposed();
     this.#checkIdle();
-    return this.#disposePromise;
+    return promise;
   }
 
   #checkDisposed(): void {
-    if (this.#disposed && this.#inFlight === 0 && this.#resolveDispose !== undefined) {
-      this.#resolveDispose();
-      this.#resolveDispose = undefined;
-    }
+    if (this.#running.size === 0) this.#resolveDispose?.();
   }
 
   #checkIdle(): void {
-    if (!this.#busy || this.#queue.size > 0 || this.#inFlight > 0) return;
+    if (!this.#busy || this.#unreported > 0) return;
+    if (this.#queue.size > 0 || this.#running.size > 0) return;
     this.#busy = false;
     this.#emit('idle', { key: this.key });
     const waiters = this.#idleWaiters;
@@ -536,23 +568,24 @@ export class Lane {
       return;
     }
     this.#pumping = true;
+    // A listener that calls back into the lane sets #pumpAgain. Then begin again
+    // at once: it may have paused or resumed the key, and that must be reported
+    // before anything else starts.
+    const calledBack = (): boolean => this.#pumpAgain;
     try {
       do {
         this.#pumpAgain = false;
         const now = this.#clock.now();
         this.#updatePauseState(now); // `resumed` comes before the starts it allows
-        for (let next = this.#queue.peek(); next !== undefined; next = this.#queue.peek()) {
-          if (this.#pauseEnd() > now) break; // paused
-          if (this.#inFlight >= this.options.maxConcurrent) break; // a settle pumps again
-          if (this.#window.nextAllowedAt(now) > now) break; // window full
-          this.#queue.remove(next);
+        while (!calledBack() && this.#canStart(now)) {
+          const next = this.#queue.shift();
+          if (next === undefined) break;
           this.#start(next.value, now);
         }
+        if (calledBack()) continue;
         this.#checkIdle();
         this.#reschedule(now);
-        // A listener may have called back into the lane and set #pumpAgain.
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-      } while (this.#pumpAgain);
+      } while (calledBack());
     } finally {
       this.#pumping = false;
     }
@@ -570,38 +603,37 @@ export class Lane {
    * queued and waiting for a known time; unref'd for pause ends and eviction.
    */
   #reschedule(now: number): void {
+    const ref = this.#queue.size > 0;
+    const at = this.#nextWake(now);
+    // Often nothing changed, for example when a call joins a queue that already waits.
+    if (this.#timer?.at === at && this.#timer.ref === ref) return;
     this.#clearTimer();
-    if (this.#disposed) return;
+    if (at === Infinity) return;
+    const timer = {
+      at,
+      ref,
+      handle: this.#clock.setTimer(
+        () => {
+          if (this.#timer === timer) this.#onTimer();
+        },
+        at - this.#clock.now(), // not `now`: listeners may have taken time since
+        { ref },
+      ),
+    };
+    this.#timer = timer;
+  }
+
+  /** When the lane has to look again by itself, or `Infinity` if something else will wake it. */
+  #nextWake(now: number): number {
+    if (this.#disposed) return Infinity;
     const pauseEnd = this.#pauseEnd();
-    let at = Infinity;
-    let ref = false;
+    if (pauseEnd > now) return pauseEnd; // also with an empty queue, to emit `resumed`
     if (this.#queue.size > 0) {
-      if (pauseEnd > now) {
-        at = Math.max(pauseEnd, this.#window.nextAllowedAt(now));
-        ref = true;
-      } else if (this.#inFlight < this.options.maxConcurrent) {
-        // Blocked only by maxConcurrent: a settle will pump, no timer needed.
-        at = this.#window.nextAllowedAt(now);
-        ref = true;
-      }
-    } else if (pauseEnd > now) {
-      // Wake at the pause end so `resumed` is emitted, without keeping the process alive.
-      at = pauseEnd;
-    } else if (this.#inFlight === 0 && this.#evictable && this.#evictIdleAfterMs !== Infinity) {
-      at = this.#evictAt();
+      // Blocked only by maxConcurrent: a settling call pumps, no timer needed.
+      if (this.#running.size >= this.options.maxConcurrent) return Infinity;
+      return this.#window.nextAllowedAt(now);
     }
-    if (at !== Infinity) {
-      const timer = {
-        handle: this.#clock.setTimer(
-          () => {
-            if (this.#timer === timer) this.#onTimer();
-          },
-          at - now,
-          { ref },
-        ),
-      };
-      this.#timer = timer;
-    }
+    return this.#running.size === 0 && this.#evictable ? this.#evictAt() : Infinity;
   }
 
   #evictAt(): number {
@@ -617,7 +649,7 @@ export class Lane {
       this.#evictable &&
       !this.#disposed &&
       this.#queue.size === 0 &&
-      this.#inFlight === 0 &&
+      this.#running.size === 0 &&
       this.#evictAt() <= now
     );
   }

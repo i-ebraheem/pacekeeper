@@ -273,6 +273,47 @@ describe('Pacer', () => {
       expect(clock.pendingTimers()).toBe(0);
     });
 
+    it('refuses run() and returns the same promise to listeners while it rejects calls', async () => {
+      const { pacer, clock } = makePacer({ limit: 1, intervalMs: 1000 });
+      const other = pacer.key('other');
+      const late: Promise<unknown>[] = [];
+      let inner: Promise<void> | undefined;
+      const fn = vi.fn();
+      pacer.on('done', ({ result }) => {
+        if (result !== 'disposed') return;
+        inner = pacer.dispose();
+        late.push(other.run(fn), pacer.run(fn));
+      });
+      void pacer.run(() => 1);
+      const queued = pacer.run(() => 2);
+      const outer = pacer.dispose();
+      expect(inner).toBe(outer);
+      await expect(queued).rejects.toBeInstanceOf(DisposedError);
+      expect(late).toHaveLength(2);
+      for (const call of late) await expect(call).rejects.toBeInstanceOf(DisposedError);
+      await outer;
+      expect(fn).not.toHaveBeenCalled();
+      expect(clock.pendingTimers()).toBe(0);
+    });
+
+    it('starts nothing on another key when a listener reacts to the first rejection', async () => {
+      const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
+      const b = pacer.key('b');
+      const fn = vi.fn();
+      void pacer.key('a').run(() => 1);
+      const first = pacer.key('a').run(() => 2);
+      b.pause({ forMs: 500 });
+      const second = b.run(fn);
+      pacer.on('done', ({ key }) => {
+        if (key === 'a') b.resume();
+      });
+      const disposed = pacer.dispose();
+      await expect(first).rejects.toBeInstanceOf(DisposedError);
+      await expect(second).rejects.toBeInstanceOf(DisposedError);
+      await disposed;
+      expect(fn).not.toHaveBeenCalled();
+    });
+
     it('supports await using when Symbol.asyncDispose exists', async () => {
       const { pacer } = makePacer({ limit: 1, intervalMs: 1000 });
       expect(typeof pacer[Symbol.asyncDispose]).toBe('function');

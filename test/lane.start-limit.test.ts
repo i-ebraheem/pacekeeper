@@ -184,26 +184,80 @@ describe('Lane: start limit', () => {
     const { lane, clock } = makeLane({ limit: 1, intervalMs: 1000 });
     void lane.run(() => 1, undefined, 0);
     void lane.run(() => 2, undefined, 0);
+    await flush();
     expect(clock.refTimers()).toBe(1);
     await clock.advance(1000);
     expect(clock.refTimers()).toBe(0);
     expect(clock.pendingTimers()).toBe(0);
   });
 
-  it('a listener calling run() during an event is handled', async () => {
-    const harness = makeLane({ limit: 5, intervalMs: 1000 });
-    const { lane } = harness;
-    const inner: Promise<unknown>[] = [];
-    const origPush = harness.events.push.bind(harness.events);
-    harness.events.push = (...items) => {
-      for (const item of items) {
-        if (item.event === 'started' && inner.length === 0) {
-          inner.push(lane.run(() => 'inner', undefined, 0));
-        }
+  it('keeps the timer it has while calls join a queue that already waits', async () => {
+    const { lane, clock } = makeLane({ limit: 1, intervalMs: 1000 });
+    void lane.run(() => 1, undefined, 0);
+    void lane.run(() => 2, undefined, 0);
+    await flush();
+    const setTimer = vi.spyOn(clock, 'setTimer');
+    for (let i = 0; i < 100; i++) void lane.run(() => i, undefined, 0);
+    await flush();
+    expect(setTimer).not.toHaveBeenCalled();
+    expect(clock.refTimers()).toBe(1);
+  });
+
+  describe('when other code blocks the event loop', () => {
+    it('counts a start from when fn begins, so one window never holds more than limit', async () => {
+      const { lane, clock } = makeLane({ limit: 2, intervalMs: 100 });
+      const { starts, task } = recorder(clock);
+      for (const label of ['a', 'b', 'c', 'd']) {
+        void lane.run(task(label), undefined, 0);
+        clock.block(60); // work done by the caller; no fn can begin meanwhile
       }
-      return origPush(...items);
-    };
-    await expect(lane.run(() => 'outer', undefined, 0)).resolves.toBe('outer');
-    await expect(inner[0]).resolves.toBe('inner');
+      expect(starts).toEqual([]);
+      expect(lane.stats()).toMatchObject({ inFlight: 2, queued: 2, startsInWindow: 2 });
+      await flush();
+      expect(starts).toEqual([
+        { label: 'a', at: 240 },
+        { label: 'b', at: 240 },
+      ]);
+      await clock.advance(99);
+      expect(starts).toHaveLength(2);
+      await clock.advance(1);
+      expect(starts.slice(2)).toEqual([
+        { label: 'c', at: 340 },
+        { label: 'd', at: 340 },
+      ]);
+    });
+
+    it('starts what the window allows as soon as the loop is free again', async () => {
+      const { lane, clock } = makeLane({ limit: 1, intervalMs: 100 });
+      const { starts, task } = recorder(clock);
+      void lane.run(task('a'), undefined, 0);
+      void lane.run(task('b'), undefined, 0);
+      await flush();
+      clock.block(250);
+      await clock.advance(0);
+      expect(starts).toEqual([
+        { label: 'a', at: 0 },
+        { label: 'b', at: 250 },
+      ]);
+    });
+
+    it('a slow listener does not delay the next start', async () => {
+      const { lane, clock } = makeLane(
+        { limit: 1, intervalMs: 100 },
+        {
+          onEvent: ({ event }) => {
+            if (event === 'done') clock.block(30);
+          },
+        },
+      );
+      const { starts, task } = recorder(clock);
+      void lane.run(task('a'), undefined, 0);
+      void lane.run(task('b'), undefined, 0);
+      await clock.advance(100);
+      expect(starts).toEqual([
+        { label: 'a', at: 0 },
+        { label: 'b', at: 100 },
+      ]);
+    });
   });
 });

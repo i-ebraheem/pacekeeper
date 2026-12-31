@@ -163,14 +163,21 @@ export class Pacer {
       if (abortRunning) for (const lane of this.#lanes.values()) lane.abortRunning();
       return this.#disposePromise;
     }
-    const lanes = [...this.#lanes.values()];
-    this.#disposePromise = Promise.all(lanes.map((lane) => lane.dispose(abortRunning))).then(() => {
-      this.#lanes.clear();
-      const waiters = this.#idleWaiters;
-      this.#idleWaiters = [];
-      for (const resolve of waiters) resolve();
+    // Close the pacer and every lane before the first event: a listener that
+    // calls back must not start anything, on any key.
+    let finish: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      finish = resolve;
     });
-    return this.#disposePromise;
+    this.#disposePromise = promise;
+    const lanes = [...this.#lanes.values()];
+    for (const lane of lanes) lane.close();
+    void Promise.all(lanes.map((lane) => lane.dispose(abortRunning))).then(() => {
+      this.#lanes.clear();
+      this.#resolveIdleWaiters();
+      finish();
+    });
+    return promise;
   }
 
   #run<T>(key: string, fn: RunFn<T>, options: RunOptions | undefined): Promise<T> {
@@ -227,7 +234,10 @@ export class Pacer {
   }
 
   #checkIdle(): void {
-    if (this.#idleWaiters.length === 0 || !this.#allIdle()) return;
+    if (this.#idleWaiters.length > 0 && this.#allIdle()) this.#resolveIdleWaiters();
+  }
+
+  #resolveIdleWaiters(): void {
     const waiters = this.#idleWaiters;
     this.#idleWaiters = [];
     for (const resolve of waiters) resolve();
