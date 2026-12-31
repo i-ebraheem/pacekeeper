@@ -17,17 +17,26 @@ export interface LaneHarness {
 
 export function makeLane(
   options: Partial<KeyOptions> & Pick<KeyOptions, 'limit' | 'intervalMs'>,
-  extra: { key?: string; evictIdleAfterMs?: number; evictable?: boolean; clock?: ManualClock } = {},
+  extra: {
+    key?: string;
+    evictIdleAfterMs?: number;
+    evictable?: boolean;
+    clock?: ManualClock;
+    /** Runs inside the lane's `emit`, like a listener. It may call back into the lane. */
+    onEvent?: (event: LoggedEvent, lane: Lane) => void;
+  } = {},
 ): LaneHarness {
   const clock = extra.clock ?? new ManualClock();
   const events: LoggedEvent[] = [];
   let evicted = false;
-  const lane = new Lane({
+  const lane: Lane = new Lane({
     key: extra.key ?? 'k',
     options: resolveKeyOptions(options, undefined, extra.key ?? 'k'),
     clock,
     emit: (event, payload) => {
-      events.push({ event, at: clock.now(), ...payload } as LoggedEvent);
+      const logged = { event, at: clock.now(), ...payload } as LoggedEvent;
+      events.push(logged);
+      extra.onEvent?.(logged, lane);
     },
     onEvictable: () => {
       evicted = true;

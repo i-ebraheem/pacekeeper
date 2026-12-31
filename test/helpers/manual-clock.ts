@@ -8,7 +8,7 @@ interface ManualTimer {
   ref: boolean;
 }
 
-/** A clock that only moves when a test calls `advance`. */
+/** A clock that only moves when a test calls `advance` or `block`. */
 export class ManualClock implements Clock {
   #now: number;
   #wallOffset: number;
@@ -43,9 +43,10 @@ export class ManualClock implements Clock {
 
   /** Move time forward, running each due timer in time order, then flush microtasks. */
   async advance(ms: number): Promise<void> {
-    const end = this.#now + ms;
+    let end = this.#now + ms;
     await flush();
     for (;;) {
+      end = Math.max(end, this.#now); // a function may have blocked past `end`
       let next: ManualTimer | undefined;
       for (const timer of this.#timers.values()) {
         if (timer.at <= end && (next === undefined || timer.at < next.at)) next = timer;
@@ -58,6 +59,14 @@ export class ManualClock implements Clock {
     }
     this.#now = end;
     await flush();
+  }
+
+  /**
+   * Move time forward without running anything, like synchronous code that
+   * blocks the event loop. Timers that became due run on the next `advance`.
+   */
+  block(ms: number): void {
+    this.#now += ms;
   }
 
   pendingTimers(): number {
