@@ -40,6 +40,22 @@ describe('error classes', () => {
   });
 });
 
+describe('error names', () => {
+  it('do not depend on class names, which bundlers shorten', () => {
+    for (const error of [new DisposedError(), new ClearedError('k')]) {
+      expect(Object.hasOwn(error, 'name')).toBe(true);
+      Object.defineProperty(error.constructor, 'name', { value: 'x', configurable: true });
+    }
+    expect(new DisposedError().name).toBe('DisposedError');
+    expect(new ClearedError('k').name).toBe('ClearedError');
+  });
+
+  it('a class that extends PacekeeperError gets its own name', () => {
+    class QuotaError extends PacekeeperError {}
+    expect(new QuotaError('ERR_CLEARED', 'm').name).toBe('QuotaError');
+  });
+});
+
 describe('isPacekeeperError', () => {
   it('accepts library errors and filters by code', () => {
     const error = new DroppedError('k');

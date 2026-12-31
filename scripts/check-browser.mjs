@@ -31,6 +31,24 @@ for (const output of result.outputFiles) {
     }
   }
 }
+// Minifying shortens class names; the names users see in logs must not change.
+const minified = await build({
+  stdin: {
+    contents: `import { ClearedError, DisposedError, DroppedError, QueueFullError, TimeoutError } from './dist/index.js';
+      export const names = [ClearedError, DisposedError, DroppedError, QueueFullError, TimeoutError].map((E) => new E('k', 1).name);`,
+    resolveDir: '.',
+  },
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  write: false,
+  minify: true,
+  logLevel: 'silent',
+});
+const source = encodeURIComponent(minified.outputFiles[0].text);
+const { names } = await import(`data:text/javascript,${source}`);
+const expected = 'ClearedError DisposedError DroppedError QueueFullError TimeoutError';
+if (names.join(' ') !== expected) problems.push(`minified error names: ${names.join(' ')}`);
 if (problems.length > 0) {
   console.error(problems.join('\n'));
   process.exit(1);
