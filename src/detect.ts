@@ -145,21 +145,45 @@ function header(headers: unknown, name: string): string | undefined {
 }
 
 /**
- * Time until the quota resets, from a `RateLimit` structured header
- * (`"default";r=0;t=30`, IETF draft): the longest `t` among policies with
- * `r=0`.
+ * Milliseconds until a reset header's time, or null when it is missing or
+ * invalid. Servers disagree about the unit: most send a delay in seconds, some
+ * (GitHub, GitLab) send epoch seconds.
  */
-function fromRateLimitField(value: string): number | null {
-  let longest: number | null = null;
-  for (const item of value.split(',')) {
-    let remaining: string | undefined;
-    let reset: string | undefined;
-    for (const param of item.split(';').slice(1)) {
-      const [name = '', raw = ''] = param.split('=', 2).map((part) => part.trim());
-      if (name === 'r') remaining = raw;
-      else if (name === 't') reset = raw;
+function untilReset(value: string | undefined, wallNow: number): number | null {
+  if (value === undefined || !SECONDS.test(value)) return null;
+  const seconds = Number(value);
+  return seconds >= EPOCH_SECONDS_FROM ? seconds * 1000 - wallNow : seconds * 1000;
+}
+
+/** Draft 07 of the `RateLimit` header: one dictionary instead of a list of policies. */
+const RATE_LIMIT_DICTIONARY = /(?:^|,)\s*(?:limit|remaining|reset)\s*=/;
+
+/**
+ * Time until the quota resets, from a `RateLimit` header: the longest reset
+ * among the policies with no requests left, or null when requests are left.
+ * Undefined when no policy says how many are left.
+ *
+ * The IETF draft changed its form over time, and servers send all of them:
+ * - draft 07: `limit=10, remaining=0, reset=30`
+ * - drafts 08 to 11: `"default";r=0;t=30`
+ * - draft 12: `"default";a=0;w=30`
+ */
+function fromRateLimitField(value: string): number | null | undefined {
+  const policies = RATE_LIMIT_DICTIONARY.test(value)
+    ? [value.split(/[,;]/)]
+    : value.split(',').map((policy) => policy.split(';').slice(1));
+  let longest: number | null | undefined;
+  for (const parts of policies) {
+    const params = new Map<string, string>();
+    for (const part of parts) {
+      const [name = '', raw = ''] = part.split('=', 2);
+      params.set(name.trim(), raw.trim());
     }
-    if (remaining === '0' && reset !== undefined && INTEGER.test(reset)) {
+    const left = params.get('r') ?? params.get('a') ?? params.get('remaining');
+    const reset = params.get('t') ?? params.get('w') ?? params.get('reset');
+    if (left === undefined) continue;
+    longest ??= null;
+    if (left === '0' && reset !== undefined && INTEGER.test(reset)) {
       longest = Math.max(longest ?? 0, Number(reset) * 1000);
     }
   }
@@ -168,34 +192,35 @@ function fromRateLimitField(value: string): number | null {
 
 /**
  * Read rate-limit headers and return the milliseconds until the quota resets
- * when no requests are left, or null. Understands, in this order:
- * - `RateLimit: "policy";r=0;t=30` (current IETF draft),
- * - `RateLimit-Remaining` with `RateLimit-Reset` (delay in seconds),
- * - `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (delay in
- *   seconds) or `X-RateLimit-Reset` (epoch seconds when at least 1e9,
- *   otherwise a delay in seconds).
+ * when no requests are left, or null. The first of these that says how many
+ * requests are left decides:
+ * - `RateLimit` (any form of the IETF draft, see `fromRateLimitField`),
+ * - `RateLimit-Remaining` with `RateLimit-Reset`,
+ * - `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (always a delay in
+ *   seconds) or `X-RateLimit-Reset`.
+ *
+ * The two `-Reset` headers hold epoch seconds when at least 1e9, otherwise a
+ * delay in seconds.
  */
 export function quotaResetMs(headers: unknown, wallNow: number): number | null {
-  const field = header(headers, 'ratelimit');
-  let ms: number | null = null;
-  if (field !== undefined) {
-    ms = fromRateLimitField(field);
-  } else if (header(headers, 'ratelimit-remaining') !== undefined) {
-    const reset = header(headers, 'ratelimit-reset') ?? '';
-    if (header(headers, 'ratelimit-remaining') === '0' && SECONDS.test(reset)) {
-      ms = Number(reset) * 1000;
-    }
-  } else if (header(headers, 'x-ratelimit-remaining') === '0') {
-    const after = header(headers, 'x-ratelimit-reset-after') ?? '';
-    const reset = header(headers, 'x-ratelimit-reset') ?? '';
-    if (SECONDS.test(after)) {
-      ms = Number(after) * 1000;
-    } else if (SECONDS.test(reset)) {
-      const n = Number(reset);
-      ms = n >= EPOCH_SECONDS_FROM ? n * 1000 - wallNow : n * 1000;
-    }
-  }
+  const ms = readQuota(headers, wallNow);
   return ms !== null && Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+function readQuota(headers: unknown, wallNow: number): number | null {
+  const field = header(headers, 'ratelimit');
+  const fromField = field === undefined ? undefined : fromRateLimitField(field);
+  if (fromField !== undefined) return fromField;
+
+  const remaining = header(headers, 'ratelimit-remaining');
+  if (remaining !== undefined) {
+    return remaining === '0' ? untilReset(header(headers, 'ratelimit-reset'), wallNow) : null;
+  }
+
+  if (header(headers, 'x-ratelimit-remaining') !== '0') return null;
+  const after = header(headers, 'x-ratelimit-reset-after');
+  if (after !== undefined && SECONDS.test(after)) return Number(after) * 1000;
+  return untilReset(header(headers, 'x-ratelimit-reset'), wallNow);
 }
 
 export interface DetectorOptions {

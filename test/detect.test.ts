@@ -153,6 +153,32 @@ describe('quotaResetMs', () => {
     expect(quotaResetMs(h({ RateLimit: '"default";r=0;t=1.5' }), NOW)).toBeNull();
   });
 
+  it('reads every form the IETF draft has had', () => {
+    // Draft 07: one dictionary.
+    expect(quotaResetMs(h({ RateLimit: 'limit=10, remaining=0, reset=7' }), NOW)).toBe(7_000);
+    expect(quotaResetMs(h({ RateLimit: 'limit=10, remaining=1, reset=7' }), NOW)).toBeNull();
+    expect(quotaResetMs(h({ RateLimit: 'limit=10,remaining=0,reset=7' }), NOW)).toBe(7_000);
+    // Draft 12: `a` requests available, over the next `w` seconds.
+    expect(quotaResetMs(h({ RateLimit: '"default";a=0;w=10' }), NOW)).toBe(10_000);
+    expect(quotaResetMs(h({ RateLimit: 'default;a=50;w=30' }), NOW)).toBeNull();
+    expect(quotaResetMs(h({ RateLimit: 'burst;a=0;w=5, daily;a=0;w=60' }), NOW)).toBe(60_000);
+  });
+
+  it('falls back to the older headers when the RateLimit field says nothing useful', () => {
+    const older = { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '9' };
+    expect(quotaResetMs(h({ RateLimit: '10', ...older }), NOW)).toBe(9_000);
+    expect(quotaResetMs(h({ RateLimit: '', ...older }), NOW)).toBe(9_000);
+  });
+
+  it('reads RateLimit-Reset as epoch seconds when it is that large (GitLab)', () => {
+    const reset = (value: number) => ({
+      'RateLimit-Remaining': '0',
+      'RateLimit-Reset': String(value),
+    });
+    expect(quotaResetMs(reset(NOW / 1000 + 30), NOW)).toBe(30_000);
+    expect(quotaResetMs(reset(NOW / 1000 - 30), NOW)).toBeNull();
+  });
+
   it('reads RateLimit-Remaining with RateLimit-Reset (delay seconds)', () => {
     expect(quotaResetMs({ 'ratelimit-remaining': '0', 'ratelimit-reset': '12' }, NOW)).toBe(12_000);
     expect(quotaResetMs({ 'ratelimit-remaining': '3', 'ratelimit-reset': '12' }, NOW)).toBeNull();
