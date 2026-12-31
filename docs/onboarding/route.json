@@ -25,7 +25,7 @@
       "files": [
         "test/helpers/deferred.ts", "test/helpers/manual-clock.ts", "test/helpers/lane.ts", "test/helpers/pacer.ts",
         "test/window.test.ts", "test/queue.test.ts", "test/emitter.test.ts", "test/errors.test.ts", "test/clock.test.ts",
-        "test/detect.test.ts", "test/options.test.ts", "test/lane.start-limit.test.ts", "test/lane.concurrency.test.ts",
+        "test/detect.test.ts", "test/options.test.ts", "test/lane.start-limit.test.ts", "test/lane.reentrancy.test.ts", "test/lane.concurrency.test.ts",
         "test/lane.queue.test.ts", "test/lane.detection.test.ts", "test/lane.lifecycle.test.ts", "test/lane.timeout.test.ts",
         "test/lane.stats.test.ts", "test/eviction.test.ts", "test/pacer.test.ts", "test/fetch.test.ts", "test/axios.test.ts",
         "test/examples.test.ts", "test/properties.test.ts"

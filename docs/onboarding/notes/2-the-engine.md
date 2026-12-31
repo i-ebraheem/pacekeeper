@@ -12,9 +12,9 @@ why: Depending on functions instead of the pacer lets tests build a lane alone.
 @ interface Call
 # One call, from birth to end
 The record that travels through the queue. It holds your function, the promise to answer, and some times.
+> controller: AbortController :: Exists only while the call runs. It passes "please stop" on to your function.
 > resolve: (value :: Calling this finishes the promise your code is waiting for.
-> controller: :: Exists only while the call runs. That is how the code tells running from waiting.
-> settled: boolean :: Makes sure the promise is answered only once.
+> entry: Entry :: Its place in the queue. This is how the code tells waiting from running.
 @ /** Per-key state machine
 # Who I am
 The fixed settings, given once and never changed.
@@ -23,13 +23,14 @@ The fixed settings, given once and never changed.
 Two sets keep the calls in order of arrival and of start. The first item is always the oldest, which `stats()` needs.
 > #signals = new Map :: Many calls can share one signal. It gets a single listener for all of them.
 > #busy = false :: Remembers whether work was going on, so `idle` is announced only once.
+> #unreported = 0 :: Calls that already left but were not announced yet. `idle` waits for them.
 @ /** Pause end times
 # Three reasons to pause
 You paused it, the server said wait, or the quota is used up. Each has its own end time, and the latest one counts.
 > #reportedPause :: What we last told the listeners, so we do not repeat ourselves.
 @ #disposed = false
 # Shutdown, timer and pump flags
-> #timer: :: One timer per lane, no matter how many calls are waiting.
+> #timer: :: One timer per lane, no matter how many calls are waiting. It remembers when it will ring.
 > #pumping = false :: Is the pump working right now? See `#pump`.
 @ constructor(init
 # Set it up
@@ -39,46 +40,49 @@ Copy the settings and create the window with this key's limit.
 Others may look at these but not change them.
 learn: "In flight" means started but not finished yet.
 @ // -----
-# A call arrives: reasons to say no
-`run` returns a promise at once. Before the call may join the queue there are three checks: is the lane closed, is the call already cancelled, is there room?
-> reject(signal.reason) :: Passes on exactly the reason the caller gave.
+# A call arrives
+`run` returns a promise at once. First it asks `#refuse` whether anything speaks against this call.
+> reject(refusal.reason) :: Passes on exactly the reason. For a cancelled call that is the reason the caller gave.
 @ const call: Call
-# A call arrives: join the queue
+# It joins the queue
 Make the record, put it in the queue, listen to its signal, announce it, and pump.
-> this.#pump() :: Perhaps it can start right now. The pump decides.
+> this.#pump(); :: Perhaps it can start right now. The pump decides.
 why: Even a call that can start at once goes through the queue. There is only one way to start, so there is only one place for the rules.
-@ * Make room for
+@ * Why a new call cannot
+# Reasons to say no
+Is the lane closed? Is the call already cancelled? Is there no room? If the queue is full, one old call may be dropped to make room.
+> let dropped = false; ; :: This loop runs once, or twice after a drop.
+> const oldest = dropped :: Never drop more than one call for one new call.
+watch: Dropping a call is announced, and a listener may do anything: close the lane, cancel this call, or take the free place. So after a drop **all** questions are asked again.
+@ /** Whether one more call
 # Is there room?
-Usually yes. When the queue is full, either refuse the new call or drop the oldest, least important one.
-> if (this.#queue.size === 0) :: Happens with `maxQueueSize: 0`. The call is fine if it does not need to wait.
+> size === 0 && :: Happens with `maxQueueSize: 0`. The call is fine if it does not need to wait.
 > priority < lowest :: Never drop a more important call for a less important one.
-@ #canStart
+@ /** The three rules
 # The three gates
 A call may start only if nothing is paused, not too many are running, **and** the window has room.
-@ /** Reject a call that has not
-# Leave without running
-Cancelled, dropped, cleared or closed: they all come through here, so no step can be forgotten.
-> runMs: null :: Tells listeners it never ran.
-@ #start(call
-# Start: write it down first
-Record the start in the window, count it as running, then tell the listeners.
+@ /** Take calls that have not
+# Leave without running: first the facts
+Cancelled, dropped, cleared or closed: they all come through here. Every call is taken out and answered, but nothing is announced yet.
+@ * Emit `done` for
+# Leave without running: then the news
+Now the listeners hear about each call. `runMs: null` tells them it never ran.
+why: A listener may clear the queue or cancel other calls. If some calls were only half gone at that moment, they would be announced twice.
+@ /** Let a call go
+# Start: reserve a place
+Give the call its own controller, count it as running, reserve its place in the window, and only then tell the listeners.
 watch: Change the state first, announce last. Listeners run immediately and may call back into this lane.
-@ const signal = this.#runSignal
-# Start: then run your function
-Your function runs a moment later, never inside `run()`. Its result or its error goes to `#finish`.
-> Promise.resolve() :: Starts a chain. What follows runs after the current code is done.
-> .then(() => call.fn :: If your function throws at once, the chain turns it into a normal failure.
+> Promise.resolve() :: Starts a chain. What follows runs after the current code is done, so your function never runs inside `run()`.
+> error: unknown) => :: If your function throws, the chain turns it into a normal failure.
 learn: The code after `Promise.resolve().then` runs in a **microtask**: very soon, but not now.
-@ * The signal `fn` receives
-# A private signal for each call
-Your function gets the pacer's own signal. Three things can abort it: your signal, the timeout, or a shutdown.
+@ * Run `fn`. The window
+# Start: your function begins
+This is the moment that counts for the limit. Write down the real time, set the timeout, and call your function with its signal.
+> if (this.#queue.size > 0) :: The calls behind may depend on this time, so set the alarm again.
 > { ref: false } :: This timer does not keep the program alive. The network request does that.
-@ /** Remove the timer
-# Clean up after a run
-Stop the timeout and stop listening. Without this, a signal that lives for hours would collect dead listeners.
 @ #finish(call
 # The call is over
-The order matters. Ask the detector, answer the caller, free the place, announce it, and pump again.
+The order matters. Clean up, ask the detector, answer the caller, free the place, announce it, and pump again.
 > // Detect before settling :: If you retry immediately, the pause is already in place.
 > this.#pump(); :: A place is free, so the next call may start.
 @ /** Run the detector
@@ -96,9 +100,6 @@ Use the server's delay, or the fallback, but never more than the cap.
 @ /** Pause until the quota
 # Pause because nothing is left
 Same idea, checked after every call, also after successful ones.
-@ #settle(call
-# Answer the caller, once
-The only place that finishes your promise.
 @ /** Snapshot of this
 # Take a snapshot
 Collects the numbers for `stats()`. It changes nothing.
@@ -110,9 +111,10 @@ why: A thousand calls with the same signal need one listener, not a thousand.
 @ #detachSignal
 # Stop listening
 When the last call of a signal is gone, remove the listener too.
+why: Without this, a signal that lives for hours would collect dead listeners.
 @ #onAbort
 # Someone cancelled
-A running call gets the message through its own signal. A waiting call simply leaves.
+Waiting calls leave. Running calls get the message through their own signal. Then the listeners hear about it.
 > this.#pump(); :: The cancelled call may have been at the front.
 @ // -----
 # Pause and continue by hand
@@ -135,9 +137,14 @@ Compare what is true now with what was last announced. Speak only when it change
 # Clear the queue and wait for quiet
 `clearQueue` rejects everything that waits. `onIdle` gives a promise that finishes when nothing is left.
 @ /** Abort the signal of every
+# Two tools for shutting down
+`abortRunning` asks every running call to stop. `close` locks the door without saying a word.
+why: The pacer closes **all** lanes before the first announcement. Otherwise a listener could still start something on a lane whose turn had not come.
+@ * Reject queued calls, stop
 # Shut down
-Refuse new calls, reject waiting ones, stop the timer, and wait for the running ones.
+Lock the door, reject what waits, and give a promise that finishes when the running calls are done.
 > if (this.#disposePromise !== undefined) :: Calling it twice is fine. Both callers get the same promise.
+> this.#disposePromise = promise; :: Stored before the first event, so a listener that calls `dispose()` gets this same promise.
 @ #checkDisposed
 # Is the shutdown finished?
 Checked after every call that ends. When none is running, finish the promise.
@@ -145,29 +152,27 @@ Checked after every call that ends. When none is running, finish the promise.
 # Is everything quiet?
 Announces `idle` once, and wakes everyone who waited for it.
 @ // -----
-# The pump: may I run?
-**This is the heart.** Whenever anything changes, the pump is called. It starts everything that is allowed to start.
-> if (this.#pumping) :: A listener can call back in while the pump is working. Then we only note "go round again".
-@ do {
-# The pump: the loop
-Look at the first call in the queue. If all three gates are open, start it and look at the next. Stop at the first closed gate.
-> // paused :: Gate 1.
-> // a settle pumps again :: Gate 2.
-> // window full :: Gate 3.
+# The pump
+**This is the heart.** Whenever anything changes, the pump is called. While all three gates are open, it starts the first call in the queue.
+> if (this.#pumping) :: A listener called back in while the pump is working. Then we only note "go round again".
+> !calledBack() && :: A listener may have paused the lane a moment ago. Go round again before starting anything else.
 > this.#reschedule(now); :: Nothing more can start now, so set the alarm for later.
 why: The lane never checks "is it time yet?" again and again. It reacts to changes and sets one alarm.
 @ #clearTimer
 # Switch off the alarm
 There is at most one.
 @ * One timer per lane
-# When to wake up next
-Work out the next moment when something can happen, and set one timer for it.
-> ref = true :: Calls are waiting, so the program must stay alive for them.
-> // Blocked only by maxConcurrent :: No alarm needed. The next call that finishes will pump.
-> this.#evictAt(); :: Nothing to do at all, so plan to be forgotten.
-@ if (at !== Infinity)
 # Set the alarm
+Ask `#nextWake` for the next useful moment. If the alarm is already right, leave it alone.
+> const ref = :: Calls are waiting, so the program must stay alive for them.
 > if (this.#timer === timer) :: An old alarm that fires late is ignored.
+> at - this.#clock.now() :: Measured now, because listeners may have taken some time.
+@ /** When the lane has to
+# When to look again
+Go through the reasons in order. The first one that fits decides.
+> also with an empty queue :: The end of a pause is always announced on time.
+> // Blocked only by maxConcurrent :: No alarm needed. The next call that finishes will pump.
+> this.#evictAt() :: Nothing to do at all, so plan to be forgotten.
 @ #evictAt
 # When may this lane be forgotten?
 After the window is empty, the key was unused long enough, and no pause is active.
@@ -185,11 +190,11 @@ because: `#finish` calls `#pump`. No time is known in advance, so a timer would 
 - Because it is faster
 - Because the caller needs the detector's result
 because: If the caller were answered first, its retry could start before the pause was set.
-? Where does the code decide that a call may start?
-* Only in the pump
-- In `run`, when the queue is empty
-- In the timer
-because: Everything goes through the queue and the pump, so the rules exist in one place.
+? Why does the lane remove all cleared calls before it announces the first one?
+* A listener may call back and change the queue
+- Announcing is slow
+- The order of events does not matter
+because: Listeners run in the middle of the lane's work. They must never see a half-finished change.
 
 === src/pacer.ts
 title: The front desk
@@ -227,7 +232,8 @@ Passed straight on to the emitter, or collected from every lane.
 > [...this.#lanes.values()] :: A copy, because clearing may change the map.
 @ * Reject every queued call with DisposedError
 # Close everything
-Close each lane, wait for all of them, then empty the map. A second call can still add `abortRunning`.
+Lock every lane, then shut each one down, wait for all of them, and empty the map. A second call can still add `abortRunning`.
+> this.#disposePromise = promise; :: Stored first. From now on `run()` is refused, even when a listener calls it in the middle of this function.
 @ #run<T>
 # Check, find the lane, go
 Every problem becomes a rejected promise.
@@ -241,7 +247,7 @@ The first call for a key asks your `keys` function for its settings and creates 
 > if (this.#lanes.get(evicted.key) === evicted) :: Remove it only if it is still the same lane.
 @ #allIdle
 # Is every lane quiet?
-Used by `pacer.onIdle()`.
+Used by `pacer.onIdle()`. When the answer is yes, everyone who waited is woken up.
 @ /** Internal: build a pacer
 # The back door
 Creates a pacer with a test clock. It is not exported from the package.

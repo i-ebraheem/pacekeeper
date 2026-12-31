@@ -80,11 +80,12 @@ learn: `Symbol.for('x')` returns the same symbol everywhere in the program, even
 Codes are for programs, messages are for people. Your code should check the code.
 @ /** Base class
 # The parent of all errors
-It stores the code and the mark. The other classes below only fill in their own code and message.
-> new.target.name :: `new.target` is the class that was really created, so a `QueueFullError` gets its own name without repeating it.
+It stores the code and the mark. The other classes below fill in their own name, code and message.
+> new.target.name :: `new.target` is the class that was really created. This is for classes that users build on top of this one.
 @ /** The queue is full
 # Refused, dropped, cleared
 Three ways a call can fail without ever starting. The message names the key, which helps when many APIs are in use.
+> override name = 'QueueFullError' :: Written out as text. Tools that shrink code for the web rename classes, and your logs would say "r" instead of `QueueFullError`.
 @ /** The pacer is, or became
 # Shut down and timed out
 `TimeoutError` is a little special. It is not thrown by the pacer. It is the **reason** given to the signal your function received.
@@ -137,37 +138,55 @@ because: If the computer corrects its clock during a wait, a wall-clock wait wou
 
 === src/window.ts
 title: The rule at the heart of it all
-summary: Remembers when the last calls started and answers one question: when may the next one start? This is the promise "never more than 10 per second", in 54 lines.
+summary: Remembers when the last calls started and answers one question: when may the next one start? This is the promise "never more than 10 per second", in under 100 lines.
+@ /** Slots allocated
+# Start small
+The list of start times begins with 16 places and grows only when a key needs more.
+why: A key with a limit of 5000 per hour may send only one call. Reserving 5000 places for it would waste memory.
 @ * Rolling log
 # What it remembers
-Only the last `limit` start times. With a limit of 10, it stores 10 numbers and nothing more.
+The start times that still count. A place is taken in **two steps**: first reserved, then used.
 **Half-open** means: a start at second 0 counts until just before second 1. At exactly 1 it is free again.
+why: Between "you may go" and the moment your function really begins, other code can keep the program busy. If the time were written down too early, those starts would look old before they had even happened, and too many functions could begin together.
 @ export class StartWindow
 # A ring of numbers
-The numbers sit in a fixed array used as a circle. When it is full, the newest number replaces the oldest.
+The numbers sit in an array used as a circle. Old ones leave at the head, new ones join at the end.
 > #head = 0 :: Where the oldest number is.
-> #count = 0 :: How many places are filled so far.
+> #count = 0 :: How many starts are written down.
+> #reserved = 0 :: How many calls were let go but have not begun.
 learn: `Float64Array` is an array of plain numbers with a fixed size. `#name` is private: only this class can touch it.
-@ /** Earliest time
+@ * Earliest time at which
 # When may the next call start?
-If the ring still has an empty place, the answer is "now". Otherwise look at the oldest start: its place is free one interval later.
-> Math.max(now :: Never answer with a time in the past.
-why: There is no need to look at all the numbers. If the start from `limit` calls ago has left the window, the limit is respected.
-@ /** Record a start
-# Write down a start
-Fill an empty place, or replace the oldest and move the head one step.
-> % this.limit :: The remainder makes the index go round: after the last place comes the first.
-@ /** Number of recorded starts
-# Count what is still inside
-Used for statistics. It walks from the newest back to the oldest and stops at the first one that is too old.
-@ /** Time of the most recent
-# The newest start
-Used to decide when a key can be forgotten. `-Infinity` means "there was never a start", and it makes later comparisons work without a special case.
+First forget what is too old. If places are left, the answer is "now". Otherwise the oldest start decides: its place is free one interval later.
+> Infinity : this.#oldest() :: Every place is only reserved, so nobody knows the time yet. The answer comes with the next `commit`.
+@ /** Claim a slot
+# Step one: reserve
+The call was let go. From now on its place counts as used, whatever happens.
+@ /** Turn one reserved
+# Step two: write down the real time
+Called when your function begins. The interval is counted from here.
+> % this.#times.length :: The remainder makes the index go round: after the last place comes the first.
+@ /** Number of starts inside
+# Two questions about the window
+How many places are used, for `stats()`. And when the newest start was, which decides when a key can be forgotten.
+> #newest; :: It is `-Infinity` when there was never a start, so later comparisons need no special case.
+@ #oldest(): number
+# Forget what is too old
+Move the head past every start that has left the window.
+why: Each start is added once and forgotten once. So the work per call stays tiny, even with a big limit.
+@ #grow(): void
+# Make the ring bigger
+Double the size, but never beyond the limit. The numbers are copied so that the oldest is first again.
 ? Limit 2, window 1000 ms. Calls started at 0 and 300. When may the third start?
 * At 1000
 - At 1300
 - At 600
 because: The start at 0 leaves the window at 1000. Then only the one at 300 is inside, so there is room for one more.
+? Why is a place reserved first and given a time later?
+* The program may be busy before the function really begins
+- Two steps are faster than one
+- The time is not known on some computers
+because: The server sees the call when the function begins. Counting from an earlier moment would let too many calls through.
 
 === src/queue.ts
 title: A waiting line with priorities
@@ -292,14 +311,26 @@ A number is already milliseconds. A text is a header that still has to be read. 
 @ const INTEGER
 # Two number shapes and one border
 > EPOCH_SECONDS_FROM :: Some servers send "seconds to wait", others the date as seconds since 1970. A number this big must be a date.
-@ * Time until the quota resets, from
-# The modern header
-Reads `"default";r=0;t=30`. Here `r` is how many requests remain, and `t` is seconds until reset. If several policies are used up, the longest wait counts.
+@ * Milliseconds until a reset
+# A delay or a date?
+Turn a reset value into a wait. A small number is seconds to wait. A very big one is a date, so the current time is subtracted.
+@ /** Draft 07 of
+# One header, three spellings
+The `RateLimit` header is still a draft, and its form changed twice. Real servers send all three, so this reads all three.
+@ function fromRateLimitField
+# Read the RateLimit header
+Split the text into policies, and each policy into names and values. If several policies are used up, the longest wait counts.
+> const left = :: How many requests remain. Three spellings, one meaning.
+> left === undefined :: This policy does not say how much is left, so it decides nothing.
+learn: `??=` sets a value only if there is none yet.
 @ * Read rate-limit headers
 # Any quota header
-Tries the modern header first, then two older families. It returns a wait only when **nothing** is left.
-> n >= EPOCH_SECONDS_FROM :: Decide between a date and a delay.
+Asks `readQuota` below and keeps the answer only if it is a real wait.
 > ms > 0 ? ms : null :: A reset in the past means there is nothing to wait for.
+@ function readQuota
+# Try the headers in order
+The modern header first, then two older families. The first one that says how many requests are left decides. A wait comes back only when **nothing** is left.
+> fromField !== undefined :: `undefined` means the header was missing or said nothing useful, so ask the older ones.
 @ export interface DetectorOptions
 # Which statuses count
 Normally only 429. Some services also use 503.
@@ -377,6 +408,7 @@ The checked arguments of one `run()`.
 @ /** Validate `run(fn
 # Check one call, part one
 The function must be a function. With no options, return the defaults quickly.
+> const at = :: A small function, so the text is built only when there really is a mistake.
 > method === 'wrap' :: `wrap()` cannot support `timeoutMs`, and the message says why.
 @ const { signal, priority
 # Check one call, part two

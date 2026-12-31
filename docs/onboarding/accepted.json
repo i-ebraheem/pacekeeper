@@ -10,7 +10,7 @@
    "786ef0f55f",
    "022f254ae6",
    "c32cf4d4b4",
-   "751e6b2339",
+   "83230b41c6",
    "e2de61fe62",
    "fb98a421eb",
    "983d50c738"
@@ -18,9 +18,9 @@
   "src/errors.ts": [
    "68ed7e4477",
    "3fa5e4ff32",
-   "abcdd1d673",
-   "b87fc508c3",
-   "0d1cd96738",
+   "ad77ff0c91",
+   "a248d6bc2e",
+   "16c75d66cd",
    "2e746b588e"
   ],
   "src/clock.ts": [
@@ -33,12 +33,15 @@
    "3e6ddbc045"
   ],
   "src/window.ts": [
-   "0452b2cc7b",
-   "c282ce6638",
-   "b5b61d00bf",
-   "bb80113454",
-   "a95304fe37",
-   "06936c2f57"
+   "4ecc50b6a7",
+   "28458013f2",
+   "f0d8a6d54c",
+   "2bcba3a253",
+   "aada29860c",
+   "6079b7d98a",
+   "5f5b2fae85",
+   "f7625dd2e9",
+   "7b0c8ba671"
   ],
   "src/queue.ts": [
    "e254400025",
@@ -73,8 +76,11 @@
    "94e3403937",
    "b4bcb91495",
    "48154efcee",
-   "119c998325",
-   "f9f63bfc81",
+   "80ba9af191",
+   "79a505e960",
+   "57655b71a6",
+   "f979a4281f",
+   "95563a0d31",
    "aee438a684",
    "7568ebb2f2",
    "01b59eee2d"
@@ -97,55 +103,54 @@
    "4dd7f06f4f",
    "3737a48b0b",
    "c1a61a0ea9",
-   "0eb1b0e34f",
-   "810a5c78d3",
+   "eabcad0ea7",
+   "c56b7d3a14",
    "7c2c69a47b",
    "6586045972"
   ],
   "src/lane.ts": [
    "de31f00ad2",
    "b9f6d562c5",
-   "178570196f",
+   "d4d581deb3",
    "8dbe5ea531",
-   "41779bd6b9",
+   "58b7176b82",
    "e9b749b408",
-   "8fb40f877a",
+   "a51b8529f0",
    "c4caf23c4b",
-   "91e24d8259",
-   "7630ca074d",
-   "6c0d118416",
-   "b44ec2e9f7",
-   "57919d52d3",
-   "bcf2f8eb71",
-   "3685499fb6",
-   "af54ac43c0",
-   "9dec4e4cc6",
-   "b48a10eb76",
-   "c323b5b1d8",
+   "84d87096eb",
+   "04548f337e",
+   "5da901adb8",
+   "07a79c83ce",
+   "c7b9d3c6d1",
+   "75a4a7c78e",
+   "9f88fac6da",
+   "4f8c25ee80",
+   "001b1685ef",
+   "c918bb1374",
+   "f2da84db58",
    "b882a92f78",
    "77fccee95a",
    "2f19b09fa3",
    "87b30a0415",
-   "b00fe6fc8a",
-   "36c49f6a07",
+   "4b2d716c9d",
    "f64e420825",
    "1c80de8714",
-   "004c5f50dd",
+   "80797fa1bd",
    "2d7660b596",
    "472d5fca6c",
    "7d0b0e3177",
    "ce1bc3bbb1",
-   "79d89fae9d",
-   "a4e51a1c6d",
-   "7781d45970",
-   "f16a4d377c",
-   "fcbae70127",
-   "1be6965177",
-   "b2c4a98712",
+   "2c76402f15",
+   "2ff544509d",
+   "5d4dbf1be0",
+   "d251f4f821",
+   "286e8d0557",
+   "4d8b6caa94",
+   "9d24e7b74a",
    "a0a98e4ed8",
-   "493ed71576",
-   "fc05ae4028",
-   "a872095c62",
+   "95b5f03a95",
+   "5bd938c525",
+   "f098446a3b",
    "8e064b5127"
   ],
   "src/pacer.ts": [
@@ -158,11 +163,11 @@
    "47c301257f",
    "940dfffe78",
    "3dcb3439be",
-   "bc797cec4b",
+   "86da315a17",
    "dd2a0d18dd",
    "616b5455d7",
    "0fafc4048f",
-   "7bbc34c4fe",
+   "14d2ff5766",
    "89190b5ed8"
   ],
   "src/index.ts": [
@@ -194,21 +199,22 @@
   ],
   "test/helpers/manual-clock.ts": [
    "9e382c2dc4",
-   "001554311c",
+   "38f8aa37e0",
    "9617146353",
-   "a89414efcc",
+   "ceeb5939e8",
+   "4743456632",
    "4d1184011a"
   ],
   "test/helpers/lane.ts": [
    "b1807238cb",
-   "595233455a",
+   "5393dcb4b9",
    "a2d2aabc30"
   ],
   "test/helpers/pacer.ts": [
    "446a42aca2"
   ],
   "test/window.test.ts": [
-   "88e34dfc5f"
+   "2b87e45a69"
   ],
   "test/queue.test.ts": [
    "dea02302b1"
@@ -217,19 +223,22 @@
    "3f35037e79"
   ],
   "test/errors.test.ts": [
-   "cea57aaf05"
+   "eba4a33d80"
   ],
   "test/clock.test.ts": [
    "9ff55a2d71"
   ],
   "test/detect.test.ts": [
-   "2847cbe866"
+   "4d10e94a85"
   ],
   "test/options.test.ts": [
    "365a532493"
   ],
   "test/lane.start-limit.test.ts": [
-   "003308be66"
+   "48e1336f15"
+  ],
+  "test/lane.reentrancy.test.ts": [
+   "3751f9c5ed"
   ],
   "test/lane.concurrency.test.ts": [
    "eaee0867d4"
@@ -241,7 +250,7 @@
    "bc66dddfb1"
   ],
   "test/lane.lifecycle.test.ts": [
-   "447f250ffb"
+   "daa76fbc3d"
   ],
   "test/lane.timeout.test.ts": [
    "c121281aa8"
@@ -253,7 +262,7 @@
    "19dd1669db"
   ],
   "test/pacer.test.ts": [
-   "362af6d526"
+   "45cbc87446"
   ],
   "test/fetch.test.ts": [
    "7c999d45de"
@@ -262,21 +271,25 @@
    "7dd6144682"
   ],
   "test/examples.test.ts": [
-   "59fe41e32d"
+   "95ff3b11e8"
   ],
   "test/properties.test.ts": [
-   "5e3c899125",
-   "cc07e5faef",
-   "57b5d256c6",
+   "67ed8fa81e",
+   "5aeaf463f8",
+   "351ad13c0f",
+   "9ad8a5dbe6",
+   "f057b59546",
    "40f1e7e50c",
-   "4c034638ce",
-   "3d0b559863",
-   "bc273cc031",
-   "e223828573",
-   "c466200ebb",
-   "b6aa105ca3",
-   "bb7058be62",
-   "33bfd4ecdc"
+   "0fae74e61f",
+   "62206b74c5",
+   "844110fa7f",
+   "74a58676d9",
+   "221349d936",
+   "b82becabf3",
+   "9c1d03e964",
+   "7357e04528",
+   "a18fa70a70",
+   "6c97074cea"
   ],
   "package.json": [
    "058c6f1d6c",
@@ -331,7 +344,8 @@
   ],
   "scripts/check-browser.mjs": [
    "f89140e2c4",
-   "29b0ed9294"
+   "4d4201353a",
+   "81f8aac352"
   ],
   ".github/workflows/ci.yml": [
    "c35161bbfb",
@@ -359,11 +373,11 @@
  },
  "chapters": {
   "home": "da39a3ee5e",
-  "problem": "ebc43d1d1c",
-  "playground": "2e79f54208",
-  "map": "79ced7f8e4",
-  "life": "a86b283451",
-  "ideas": "ca6def4a53",
+  "problem": "c2bc558e4e",
+  "playground": "012f1d551c",
+  "map": "bcacaabbb5",
+  "life": "0632ff0078",
+  "ideas": "62170367cf",
   "first-day": "06897ee7b8",
   "words": "da39a3ee5e"
  }

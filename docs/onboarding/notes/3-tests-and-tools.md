@@ -24,6 +24,9 @@ The same shape as `src/clock.ts`. Timers go into a map instead of the real syste
 # Move time
 Find the next timer that is due, jump to its time, run it, let everything settle, and repeat.
 why: Running timers one by one in time order copies what really happens. Jumping straight to the end would hide bugs.
+@ * Move time forward without
+# Pretend the program is busy
+Time passes, but nothing runs. This is what happens when some code works for a long time without a break.
 @ pendingTimers
 # Questions for tests
 Used to prove that nothing is left behind, and that an idle pacer would not keep a program alive.
@@ -37,6 +40,7 @@ The lane, its clock, the list of events, and whether it asked to be removed.
 @ export function makeLane
 # Build it
 Uses the real options check, so tests start from the same settings as production.
+> onEvent?.(logged, lane) :: Some tests use this to call back into the lane in the middle of its work.
 @ /** Start times
 # Write down when functions ran
 Gives you functions that note their own start time. Most pacing tests compare that list.
@@ -79,6 +83,10 @@ tests: auto
 === test/lane.start-limit.test.ts
 title: Tests: pacing
 summary: The main promise of the library. "Regression" marks a bug that happened once in an older implementation and must not come back.
+tests: auto
+=== test/lane.reentrancy.test.ts
+title: Tests: listeners that call back
+summary: A listener can do anything in the middle of the lane's work: cancel, clear, pause, close. Most of these tests were real bugs once.
 tests: auto
 === test/lane.concurrency.test.ts
 title: Tests: running together
@@ -126,14 +134,22 @@ summary: Starts a small web server that answers 429 once, and runs both example 
 tests: auto
 === test/properties.test.ts
 title: The robot tester
-summary: The strongest test. It invents 200 random programs of calls, cancels and pauses, and checks the promises of the library after every step. Read it last.
+summary: The strongest test. It invents 400 random programs of calls, cancels and pauses, and checks the promises of the library after every step. Half of them also have listeners that misbehave. Read it last.
 @ import fc
 # The moves
-A random program is a list of steps: start a call, cancel, pause, resume, or let time pass.
+A random program is a list of steps: start a call, cancel, pause, clear, or let time pass.
+> blockMs: number :: The caller keeps the program busy after `run()`, so nothing else can happen for a while.
+@ /** What a listener
+# Listeners that interfere
+A reaction says: when event number 7 arrives, do this. It can be any move, even closing the pacer.
+why: Listeners run in the middle of the lane's work. Many bugs hide there, and nobody would think of all the combinations by hand.
 @ const keyArb
-# How to invent a step
-An "arbitrary" tells fast-check how to make random values. A higher `weight` means it is chosen more often.
+# How to invent a call
+An "arbitrary" tells fast-check how to make random values.
 > ending: :: Calls can succeed, fail, throw or be refused by the server.
+@ const actionArbs
+# How to invent the other moves
+A higher `weight` means it is chosen more often. Calls are chosen most.
 @ const configArb
 # How to invent settings
 Small numbers on purpose. Limits are reached more often, so bugs show up sooner.
@@ -145,25 +161,31 @@ A result with `limited: true` plays the role of a 429.
 Enough to check later that it ran at most once and got its own answer.
 @ async function runProgram
 # Set up one program
-A pacer on a manual clock, and listeners that watch for broken promises.
+A pacer on a manual clock, and room to write down everything that happens.
 > const violations :: The pacer catches errors inside listeners. A failed check there would vanish, so problems are collected and checked at the end.
-@ const checkAfterStep
-# After every step
-Not too many running, and **no idle gap**: if calls wait although nothing blocks them, the window must be full.
-@ for (const step of steps)
+@ pacer.on('paused'
+# Watch for broken promises
+Too many running, a start during a pause, a start after closing, `idle` too early: each one is written down.
+@ const act =
 # Play a call
-Each call notes when it ran and in which order, then ends the way the step says.
+Each call notes when it really began, then ends the way the step says.
 @ promise.then(
 # Play the other moves
 After a signal is used up it is replaced, because it can be aborted only once.
-@ const disposed
+@ // Registered last
+# Let listeners interfere
+Count the events and do what the reactions say.
+@ const checkAfterStep
+# After every step
+Not too many running or waiting, and **no idle gap**: if calls wait although nothing blocks them, the window must be full.
+@ for (const step of steps)
 # Check the big promises
-Every call was answered exactly once, with its own result, and no timer is left.
+Close the pacer at the end. Every call was answered exactly once, with its own result, and no timer is left.
 @ // No window of
 # Check the limit itself
 For every start, count the starts in the window that begins there. Then check that equal priorities kept their order.
 @ const seed
-# Run it 200 times
+# Run it 400 times
 When a program fails, fast-check makes it as short as possible and prints a seed. Set `FC_SEED` to that number to replay it.
 ? Why are failed checks inside listeners collected in a list?
 * The pacer catches errors from listeners
@@ -344,6 +366,10 @@ summary: Bundles the built files for a browser and searches the result for anyth
 @ const problems
 # Search and report
 Looks for Node imports and for the names `process` and `Buffer`.
+@ // Minifying shortens
+# Do the errors keep their names?
+Bundle the error classes the way a website would, run the result, and compare the names.
+learn: A `data:` address holds the whole file inside the address itself, so nothing has to be saved.
 
 === .github/workflows/ci.yml
 title: The robot that checks every push
