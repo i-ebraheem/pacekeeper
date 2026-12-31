@@ -237,23 +237,24 @@ export function validateRunArgs(
   key: string,
   method: 'run' | 'wrap' = 'run',
 ): ValidRunArgs {
-  const at = `${method}() for key ${JSON.stringify(key)}`;
+  // A function, so that a valid call (nearly all of them) does not build the text.
+  const at = (): string => `${method}() for key ${JSON.stringify(key)}`;
   if (typeof fn !== 'function') {
-    throw new TypeError(`${at}: expected fn to be a function, received ${show(fn)}`);
+    throw new TypeError(`${at()}: expected fn to be a function, received ${show(fn)}`);
   }
   if (options === undefined) return { signal: undefined, priority: 0, timeoutMs: undefined };
   if (typeof options !== 'object' || options === null) {
-    throw new TypeError(`${at}: expected options to be an object, received ${show(options)}`);
+    throw new TypeError(`${at()}: expected options to be an object, received ${show(options)}`);
   }
   if (method === 'wrap' && (options as { timeoutMs?: unknown }).timeoutMs !== undefined) {
     throw new TypeError(
-      `${at}: timeoutMs is not supported, because a wrapped function does not receive the signal; use run() instead`,
+      `${at()}: timeoutMs is not supported, because a wrapped function does not receive the signal; use run() instead`,
     );
   }
   const unknown = findUnknown(options, RUN_FIELDS);
   if (unknown !== undefined) {
     throw new TypeError(
-      `${at}: unknown option ${JSON.stringify(unknown)}; ${knownList(RUN_FIELDS)}`,
+      `${at()}: unknown option ${JSON.stringify(unknown)}; ${knownList(RUN_FIELDS)}`,
     );
   }
   const { signal, priority, timeoutMs } = options as Record<keyof RunOptions, unknown>;
@@ -266,12 +267,14 @@ export function validateRunArgs(
       typeof s['addEventListener'] !== 'function' ||
       typeof s['removeEventListener'] !== 'function'
     ) {
-      throw new TypeError(`${at}: expected signal to be an AbortSignal, received ${show(signal)}`);
+      throw new TypeError(
+        `${at()}: expected signal to be an AbortSignal, received ${show(signal)}`,
+      );
     }
   }
   if (priority !== undefined && !Number.isSafeInteger(priority)) {
     throw new RangeError(
-      `${at}: expected priority to be a safe integer, received ${show(priority)}`,
+      `${at()}: expected priority to be a safe integer, received ${show(priority)}`,
     );
   }
   if (
@@ -279,7 +282,7 @@ export function validateRunArgs(
     (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)
   ) {
     throw new RangeError(
-      `${at}: expected timeoutMs to be a finite number greater than 0, received ${show(timeoutMs)}`,
+      `${at()}: expected timeoutMs to be a finite number greater than 0, received ${show(timeoutMs)}`,
     );
   }
   return {
