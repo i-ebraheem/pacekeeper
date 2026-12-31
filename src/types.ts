@@ -83,7 +83,7 @@ export interface PacerStats {
   queued: number;
   inFlight: number;
   startsInWindow: number;
-  /** A manual or `Retry-After` pause is active. */
+  /** A manual, `Retry-After` or quota pause is active. */
   paused: boolean;
   /** The pause source with the latest end. */
   pauseReason: PauseReason | null;

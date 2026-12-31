@@ -46,8 +46,8 @@ use `run()` when `fn` needs the signal.
 
 ## How counting works
 
-The limit counts **starts**, not running calls. Each call counts once, at the
-moment it starts, and stays in the window for `intervalMs`. The window is
+The limit counts **starts**, not running calls. Each call counts once, from the
+moment its `fn` begins, and stays in the window for `intervalMs`. The window is
 half-open: a call that started exactly `intervalMs` ago no longer counts.
 
 With `limit: 2, intervalMs: 1000` and three calls submitted at 0 ms:
@@ -295,11 +295,16 @@ new Pacer({
 - Every response is checked, not only 429s. `fetchDetector` reads fulfilled
   `Response`s; `axiosDetector` reads fulfilled responses and the response
   inside an error.
-- Understood headers, first match wins: `RateLimit` (`"default";r=0;t=30`, the
-  current IETF draft), `RateLimit-Remaining` with `RateLimit-Reset` (seconds),
-  and `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (seconds) or
-  `X-RateLimit-Reset`. An `X-RateLimit-Reset` of at least 1 000 000 000 is read
-  as epoch seconds (as GitHub sends it), smaller values as seconds to wait.
+- Understood headers; the first that says how many requests are left decides:
+  - `RateLimit`, in every form the IETF draft has had: `"default";a=0;w=30`,
+    `"default";r=0;t=30` and `limit=10, remaining=0, reset=30`;
+  - `RateLimit-Remaining` with `RateLimit-Reset`;
+  - `X-RateLimit-Remaining` with `X-RateLimit-Reset-After` (seconds) or
+    `X-RateLimit-Reset`.
+
+  A `-Reset` value of at least 1 000 000 000 is read as epoch seconds (as
+  GitHub and GitLab send it), smaller values as seconds to wait.
+
 - The pause is capped by `maxRetryAfterMs` (default 60 s), so a wrong header
   cannot stop a key for hours. Raise it if your API's quota resets less often.
 - The pause reason is `'quota'`; `clearPause()` ends it.
@@ -405,7 +410,7 @@ options.
 ## Guarantees
 
 - No more than `limit` calls start per key in any `intervalMs` window, by the
-  client's monotonic clock.
+  client's monotonic clock, even if other code blocks the event loop.
 - No more than `maxConcurrent` calls per key run at once.
 - Every promise returned by `run()` settles exactly once, **provided every
   started `fn` settles**. `run()` never throws. A throw from `fn`, a detector
@@ -429,8 +434,9 @@ options.
 
 ## Costs and limits
 
-- **Memory.** Each key keeps a log of its last `limit` start times: `8 × limit`
-  bytes. `limit` is capped at 1 000 000 (8 MB per key).
+- **Memory.** Each key keeps a log of the start times still in its window, 8
+  bytes each. The log grows as needed, up to `8 × limit` bytes. `limit` is
+  capped at 1 000 000 (8 MB per key).
 - **Shared signals.** One `AbortSignal` adds one listener per key it is
   queued on. A signal shared by more than 10 keys makes Node print
   `MaxListenersExceededWarning`.

@@ -41,9 +41,9 @@ the design and the code disagree, the code and this document are current.
 | **key** | A string naming one paced destination, usually an API host. `pacer.run()` uses `''`. |
 | **lane** | The internal state for one key (`Lane` in `lane.ts`): queue, start window, running calls, pauses, one timer. Users never see lanes. |
 | **call** | One `run(fn)` invocation. Internally a `Call` record in `lane.ts`. |
-| **start** | The moment the lane releases a call. Counts against `limit`. `fn` runs one microtask later. |
+| **start** | A lane *releases* a call (`#start`), and one microtask later its `fn` *begins* (`#begin`). The slot is taken on release and counts for `intervalMs` from the beginning. |
 | **settle** | Resolving or rejecting the promise returned by `run()`. Happens exactly once per call. |
-| **start window** | The last `limit` start times of a lane (`StartWindow`). |
+| **start window** | The starts of a lane that still count against `limit` (`StartWindow`). |
 | **manual pause** | `pause({ forMs })`, stored as `manualUntil`. |
 | **block** | A `Retry-After` pause, stored as `blockedUntil`. |
 | **quota pause** | A pause until an exhausted quota resets, stored as `quotaUntil`. |
@@ -122,22 +122,22 @@ lets each module be tested on its own.
    to its signal, and `queued` is emitted. Then `#pump()` runs.
 4. **`#pump`** starts calls from the front of the queue while: no pause is
    active, `inFlight < maxConcurrent`, and the start window has room.
-5. **`#start`** records the start in the window, increments `inFlight`,
-   emits `started`, and schedules `fn` with
-   `Promise.resolve().then(() => fn({ signal }))`. `fn` therefore runs on a
-   later microtask, never inside `run()`, and a synchronous throw becomes a
-   rejection.
+5. **`#start`** reserves a slot in the window, adds the call to `#running`,
+   emits `started`, and schedules **`#begin`** on a microtask. `#begin` turns
+   the reserved slot into a start at the current time and calls
+   `fn({ signal })`. `fn` therefore never runs inside `run()`, and a
+   synchronous throw becomes a rejection.
 6. When `fn` settles, **`#finish`** runs the detector (`#detect`), which may
    emit `remoteRateLimited` and set a block (emitting `paused`); then settles
-   the caller's promise; then decrements `inFlight`, emits `done`, resolves a
+   the caller's promise; then takes the call out of `#running`, emits `done`, resolves a
    pending `dispose()` if this was the last running call, and pumps again.
 7. If the pump finds nothing queued and nothing running, it emits `idle` and
    resolves `onIdle()` waiters. Then **`#reschedule`** arms the lane's timer for
    the next useful moment (window slot, pause end, or eviction).
 
 A queued call can also leave without running: abort, `drop-oldest`,
-`clearQueue()` or `dispose()`. All four go through `#removeQueued`, which
-settles the call with an error and emits `done` with `runMs: null`.
+`clearQueue()` or `dispose()`. All four go through `#withdraw`, which rejects
+the calls, and then `#reportWithdrawn`, which emits `done` with `runMs: null`.
 
 ## 5. Modules
 
@@ -172,7 +172,10 @@ interface Clock {
 ### 5.2 `errors.ts` (L1)
 
 - `PacekeeperError extends Error` with a readonly `code` and a brand property
-  under `Symbol.for('pacekeeper.error')`. `name` is set from `new.target.name`.
+  under `Symbol.for('pacekeeper.error')`. Each subclass sets `name` to a fixed
+  string, because bundlers shorten class names when they minify
+  (`scripts/check-browser.mjs` checks this). The base class sets it from
+  `new.target.name`, for classes that users derive from it.
 - Subclasses: `QueueFullError(key, size)`, `DroppedError(key)`,
   `ClearedError(key)`, `DisposedError()`, `TimeoutError(key, timeoutMs)`.
   `TimeoutError` is never a rejection the pacer creates; it is the abort
@@ -203,33 +206,44 @@ A small typed emitter. `on` returns an unsubscribe function; `off` removes;
 
 ### 5.4 `window.ts` (L1)
 
-`StartWindow(limit, intervalMs)` keeps the last `limit` start times in a
-`Float64Array(limit)` ring buffer.
+`StartWindow(limit, intervalMs)` keeps the start times that are still in the
+window in a `Float64Array` ring buffer.
 
 | Field | Meaning |
 | --- | --- |
 | `#times` | ring buffer of start times |
 | `#head` | index of the oldest recorded start |
-| `#count` | number of recorded starts, up to `limit` |
+| `#count` | number of recorded starts |
+| `#reserved` | slots taken by released calls whose `fn` has not begun |
 
-- **`nextAllowedAt(now)`**: `now` while `#count < limit`; otherwise
-  `max(now, oldest + intervalMs)`. Constant time. This is the only call the
-  scheduler uses.
-- **`record(now)`**: append while not full; once full, overwrite the oldest
-  slot and advance `#head`.
-- **`startsInWindow(now)`**: walks from newest to oldest and counts starts
-  with `t > now − intervalMs`. O(limit) in the worst case; used only by
-  `stats()`.
+A slot is taken in two steps:
+
+- **`reserve()`** when the lane releases a call. A reserved slot always counts.
+- **`commit(now)`** when the call's `fn` begins; the start counts for
+  `intervalMs` from there.
+
+One step is not enough. Between the two, the caller may block the event loop:
+with a start time taken on release, those starts would leave the window before
+their functions had even begun, and more than `limit` functions would then
+begin together.
+
+- **`nextAllowedAt(now)`**: `now` while `#count + #reserved < limit`; otherwise
+  `oldest + intervalMs`, or `Infinity` when every slot is reserved. Then
+  `#begin` reschedules, because only it knows the time.
+- **`startsInWindow(now)`**: `#count + #reserved`. Used by `stats()`.
 - **`newestStart()`**: `-Infinity` when empty. Used by eviction.
 
-**Why only `limit` slots are enough:** the next start is allowed once the
-start `limit` places back has left the window. Older starts never matter.
+Both methods that take `now` first drop starts that have left the window
+(`#forget`). Every start is added and dropped once, so the cost per start is
+constant.
 
 **Half-open window:** a start at `t` counts while `now < t + intervalMs`. At
 exactly `t + intervalMs` the slot is free. `test/window.test.ts` pins this.
 
-Memory is `8 × limit` bytes, allocated when the lane is created. That is why
-`limit` is capped at 1 000 000 in `options.ts`.
+The buffer starts with 16 slots and doubles when it is full, up to `limit`
+(`#grow` copies the starts in order, so the ring starts at index 0 again). A
+key that never uses its whole limit stays small. The worst case is `8 × limit`
+bytes, which is why `limit` is capped at 1 000 000 in `options.ts`.
 
 ### 5.5 `queue.ts` (L1)
 
@@ -328,9 +342,10 @@ All validation lives here, so every rule and message is in one place.
   key fields (through `resolveKeyOptions`), `keys` and `evictIdleAfterMs`.
   It copies the key fields into a new `base` object, so changing the
   caller's options object after construction affects no lane created later.
-- **`validateRunArgs(fn, options, key)`** checks `fn`, the options object,
+- **`validateRunArgs(fn, options, key, method)`** checks `fn`, the options object,
   `signal` (must have boolean `aborted`, `addEventListener` and
-  `removeEventListener`) and `priority` (safe integer).
+  `removeEventListener`), `priority` (safe integer) and `timeoutMs`. It runs
+  on every call, so it builds message text only when it throws.
 - **`validateForMs(options, key)`** for `pause()`.
 
 Message format: `Invalid option "<field>" for key "<key>": expected <rule>,
@@ -368,31 +383,36 @@ The core. One `Lane` per key. All fields are `#private`.
 | `#waiting` | `Set<Call>` of waiting calls in arrival order; its first element is the oldest (for `oldestWaitMs`) |
 | `#signals` | `Map<AbortSignal, { calls, onAbort }>`: one abort listener per distinct signal |
 | `#window` | `StartWindow` |
-| `#inFlight` | number of running calls |
-| `#running` | `Set<Call>` of running calls in start order; the first is the longest running |
+| `#running` | `Set<Call>` of running calls in start order; its size is `inFlight`, the first is the longest running |
 | `#lastActivity` | time of the last start or settle (or creation) |
 | `#busy` | true from the first accepted call until `idle` is emitted |
+| `#unreported` | withdrawn calls whose `done` is still to come; `idle` waits for them |
 | `#idleWaiters` | resolvers for `onIdle()` |
 | `#manualUntil`, `#blockedUntil`, `#quotaUntil` | pause end times (monotonic; 0 = none) |
 | `#reportedPause` | the pause state last announced through events |
 | `#disposed`, `#disposePromise`, `#resolveDispose` | shutdown |
-| `#timer` | `{ handle } \| undefined`: the single timer |
+| `#timer` | `{ handle, at, ref } \| undefined`: the single timer, when it fires and whether it is ref'd |
 | `#pumping`, `#pumpAgain` | re-entrancy guard for `#pump` |
 
-A `Call` holds `fn`, `signal`, `priority`, the promise's `resolve`/`reject`,
-`queuedAt`, `startedAt`, a `settled` flag and its queue `entry`.
+A `Call` holds `fn`, `signal`, `priority`, `timeoutMs`, the promise's
+`resolve`/`reject`, `queuedAt`, `startedAt`, its queue `entry` (set while it
+waits) and its `controller` (set while it runs).
 
-#### Accepting a call: `run` and `#hasRoomFor`
+#### Accepting a call: `run` and `#refuse`
 
-`#hasRoomFor(priority, now)`:
+`#refuse(signal, priority, now)` returns why a call cannot be accepted:
 
-- room left (`size < maxQueueSize`) → accept;
-- empty queue (only possible with `maxQueueSize: 0`) → accept only if
-  `#canStart(now)`, meaning the call would start at once;
-- `overflow: 'reject'`, or the new priority is **strictly lower** than the
-  lowest queued priority → reject;
-- otherwise drop the oldest call of the lowest priority (`DroppedError`) and
-  accept. A tie therefore goes to the newcomer.
+- lane disposed → `DisposedError`; signal aborted → its reason;
+- `#hasRoom(now)`: room left (`size < maxQueueSize`), or an empty queue (only
+  possible with `maxQueueSize: 0`) and `#canStart(now)`, meaning the call
+  would start at once → accept;
+- `#dropFor(priority)` finds nothing to drop, because of `overflow: 'reject'`
+  or because the new priority is **strictly lower** than the lowest queued
+  one → `QueueFullError`;
+- otherwise it drops the oldest call of the lowest priority (`DroppedError`),
+  so a tie goes to the newcomer, **and checks everything again**. A listener
+  of that `done` event may have disposed the lane, aborted the signal or
+  taken the free place. It drops at most one call.
 
 #### Starting calls: `#pump`
 
@@ -401,60 +421,68 @@ A `Call` holds `fn`, `signal`, `priority`, the promise's `resolve`/`reject`,
   if disposed: checkIdle(); return
   if already pumping: set #pumpAgain; return        // re-entrancy
   do:
+    #pumpAgain = false
     now = clock.now()
     updatePauseState(now)                            // `resumed` before the starts it allows
-    while queue not empty:
-      if pauseEnd > now: break
-      if inFlight >= maxConcurrent: break            // a settle pumps again
-      if window.nextAllowedAt(now) > now: break
+    while not #pumpAgain and canStart(now) and queue not empty:
       start(queue.shift(), now)
+    if #pumpAgain: continue
     checkIdle()
     reschedule(now)
   while #pumpAgain
 ```
 
+`#canStart(now)` is the three rules: no pause, `inFlight < maxConcurrent`, and
+room in the window.
+
 Events are synchronous, so a listener can call back into the lane (for
 example `run()` from a `started` listener). The `#pumping` flag turns such a
-nested pump into one more loop of the outer pump instead of recursion. The
-`eslint-disable` on the `while (this.#pumpAgain)` line is needed because
-TypeScript narrows the field to `false` and cannot see the listener's
-change.
+nested pump into one more round of the outer pump instead of recursion. The
+new round begins **at once**, before anything else starts: the listener may
+have paused or resumed the key, and that has to be reported first. The code
+reads the flag through the small function `calledBack()`, because TypeScript
+would otherwise narrow the field to `false` and not see the listener's change.
 
-#### Running and settling: `#start`, `#finish`, `#settle`
+#### Running and settling: `#start`, `#begin`, `#finish`
 
-- `#start` detaches the call from its signal (aborting a running call does
-  nothing to the lane), records the start, emits `started`, then defers `fn`.
-- **The signal `fn` receives.** `#runSignal` gives every running call its
+- `#start` gives the call its controller, moves it to `#running`, reserves a
+  slot, emits `started`, then defers `#begin`.
+- `#begin` commits the slot at the current time. If calls are waiting it
+  reschedules, because the next free slot may depend on this time. Then it
+  arms the `timeoutMs` timer and calls `fn`.
+- **The signal `fn` receives.** Every running call has its
   own `AbortController` (`call.controller`), so the lane can abort a running
-  call whatever the caller passed. It is aborted by the caller's signal
+  call whatever the caller passed. It exists before `started` is emitted, so
+  an abort inside that listener reaches it. It is aborted by the caller's signal
   (forwarded by `#onAbort`), by `timeoutMs` through an **unref'd** clock timer
   (reason `TimeoutError`; queue time does not count), or by `abortRunning()`
-  (reason `DisposedError`). `#finish` calls `#releaseRunSignal`, which clears
-  the timer and detaches the call from its caller signal.
-- `#finish` runs in this order: **detect → settle caller → decrement
-  `inFlight` → emit `done` → `#checkDisposed` → `#pump`**. Detection comes
+  (reason `DisposedError`). `#finish` clears the timer and detaches the call
+  from its caller signal.
+- `#finish` runs in this order: **detect → settle caller → leave
+  `#running` → emit `done` → `#checkDisposed` → `#pump`**. Detection comes
   first so a caller that retries as soon as its promise rejects already finds
   the key blocked.
-- `#settle` checks `call.settled` so no path can settle a call twice.
 
-#### Removing queued calls: `#removeQueued`
+#### Removing queued calls: `#withdraw`, then `#reportWithdrawn`
 
-Used by abort, drop, clear and dispose. It removes the queue entry, removes
-the call from `#waiting`, detaches the signal, settles the call with the
-given reason, and emits `done` with `runMs: null`. It does **not** pump;
-callers pump afterwards (or, during `run`, the pump that follows the push
-handles it).
+Used by abort, drop, clear and dispose. `#withdraw(calls, reason)` takes all
+the calls out of the queue and `#waiting`, detaches their signals and rejects
+them. It emits nothing. `#reportWithdrawn(calls, result)` then emits one
+`done` with `runMs: null` for each. The two are separate so that every call
+has left the lane before the first listener can call back: a listener that
+clears the queue or aborts a signal must not find a call that is already
+being removed, or it would end twice. Neither pumps; callers pump afterwards
+(or, during `run`, the pump that follows the push handles it).
 
 #### Abort handling
 
 `#attachSignal` adds the call to its signal's set, adding one
 `{ once: true }` listener the first time a signal is seen. A call stays in
 the set while it is queued **and** while it runs; `#detachSignal` (from
-`#removeQueued` or, through `#releaseRunSignal`, from `#finish`) removes it,
-and removes the listener when the set becomes empty. `#onAbort` handles each
-call of that signal: a queued call is removed (it rejects with
-`signal.reason`); a running call has a `controller`, which is aborted with
-the same reason so `fn` sees it. Then it pumps. 10 000 calls on one signal,
+`#withdraw` or `#finish`) removes it, and removes the listener when the set
+becomes empty. `#onAbort` withdraws the signal's queued calls (they reject
+with `signal.reason`), aborts the `controller` of its running ones with the
+same reason so `fn` sees it, and only then reports `done` and pumps. 10 000 calls on one signal,
 queued or running, add exactly one listener (tested with
 `getEventListeners`).
 
@@ -510,12 +538,17 @@ before it disappears (a bug the property tests found).
    `quota`. No `remoteRateLimited` is emitted: the call was not rate-limited.
 
 `quotaResetMs(headers, wallNow)` in `detect.ts` is what the built-in
-detectors use. It reads, in order, the `RateLimit` structured field (longest
-`t` among policies with `r=0`), `RateLimit-Remaining`/`RateLimit-Reset`
-(delay seconds), and `X-RateLimit-Remaining` with `X-RateLimit-Reset-After`
-(delay seconds) or `X-RateLimit-Reset`. A `X-RateLimit-Reset` of at least
-1e9 is read as epoch seconds (GitHub style), smaller values as a delay. The
-first family present decides; remaining must be exactly `0`.
+detectors use. It reads, in order, the `RateLimit` field,
+`RateLimit-Remaining`/`RateLimit-Reset`, and `X-RateLimit-Remaining` with
+`X-RateLimit-Reset-After` (delay seconds) or `X-RateLimit-Reset`. A `-Reset`
+value of at least 1e9 is read as epoch seconds (GitHub, GitLab), smaller
+values as a delay. The first family that says how many requests are left
+decides; remaining must be exactly `0`.
+
+`fromRateLimitField` reads the three forms the IETF draft has had: a
+dictionary (draft 07: `limit=10, remaining=0, reset=30`) and a list of
+policies whose parameters are `r`/`t` (drafts 08 to 11) or `a`/`w` (draft 12).
+Among the policies with nothing left, the longest reset wins.
 
 #### Idle, clear, dispose
 
@@ -523,22 +556,26 @@ first family present decides; remaining must be exactly `0`.
   `onIdle()` waiters.
 - `clearQueue()` removes every queued call with `ClearedError`, then pumps.
 - `abortRunning()` aborts every running call's `controller` with
-  `DisposedError`. `dispose(abortRunning)` calls it first, every time it is
+  `DisposedError`. `dispose(abortRunning)` calls it every time it is
   asked, so `dispose({ abortRunning: true })` works on a dispose that is
   already waiting.
-- `dispose()` is idempotent (returns `#disposePromise`). It sets `#disposed`,
-  clears the timer, removes queued calls with `DisposedError`, and creates a
-  promise that `#checkDisposed` resolves once `inFlight` reaches 0. After
-  dispose, `pump` only runs `#checkIdle`, `#reschedule` arms nothing, and
+- `close()` sets `#disposed` and clears the timer; nothing starts after it.
+- `dispose()` is idempotent (returns `#disposePromise`). It closes the lane,
+  creates a promise that `#checkDisposed` resolves once nothing runs, and
+  withdraws queued calls with `DisposedError`, all before the first event.
+  After dispose, `pump` only runs `#checkIdle`, `#reschedule` arms nothing,
+  `#updatePauseState` reports nothing, and
   `pause`/`resume`/`clearPause`/`blockUntil` do nothing.
 
 #### Scheduling: `#reschedule`
 
-The lane has at most one timer. Every reschedule clears the old one first.
+The lane has at most one timer. `#nextWake(now)` says when the lane has to
+look again; `#reschedule` keeps the timer it has when neither that time nor
+`ref` changed, and replaces it otherwise.
 
 | Situation | Wake at | Ref'd? |
 | --- | --- | --- |
-| queued, paused | `max(pauseEnd, window.nextAllowedAt(now))` | yes |
+| queued, paused | `pauseEnd` (so `resumed` is emitted on time) | yes |
 | queued, not paused, `inFlight < maxConcurrent` | `window.nextAllowedAt(now)` | yes |
 | queued, blocked only by `maxConcurrent` | no timer (a settle pumps) | – |
 | nothing queued, paused | `pauseEnd` (so `resumed` is emitted) | no |
@@ -604,7 +641,9 @@ options and the clock.
 - **Lane callbacks.** `emit` forwards to the emitter and, on `idle`,
   re-checks the pacer's `onIdle()` waiters. `onEvictable` deletes the lane
   only if the map still holds that same lane object.
-- **`dispose()`** disposes every lane, waits for all of them, then clears the
+- **`dispose()`** stores its promise and closes every lane first, because
+  disposing emits events and a listener may call back into any key. Then it
+  disposes every lane, waits for all of them, clears the
   map and resolves pending `onIdle()` waiters. After dispose, `key()` throws
   `DisposedError`, handle mutators do nothing, `stats()` returns zeros or
   `[]`, and `onIdle()` returns the dispose promise.
@@ -626,7 +665,8 @@ options and the clock.
 These are the guarantees the code must keep. Most are checked by
 `test/properties.test.ts` after every step of random programs.
 
-1. Per key, no `intervalMs` window holds more than `limit` starts.
+1. Per key, no `intervalMs` window holds more than `limit` starts, measured
+   when each `fn` really begins.
 2. Per key, `inFlight ≤ maxConcurrent`, and `inFlight` is 0 when idle.
 3. Every `run()` promise settles exactly once, with its own call's outcome,
    provided every started `fn` settles.
@@ -638,8 +678,8 @@ These are the guarantees the code must keep. Most are checked by
    `maxConcurrent`, its window is full. In other words, the lane never waits
    when it could start something.
 8. After `dispose()` and all running calls settling, no timers remain.
-9. Every call that emitted `queued` emits exactly one `done`. Calls rejected
-   before being accepted emit nothing.
+9. Every call that emitted `queued` emits exactly one `done`, and `idle` comes
+   after all of them. Calls rejected before being accepted emit nothing.
 10. Event order for a call that runs: `queued` → `started` →
     (`remoteRateLimited` → `paused`)? → `done` → `idle`?
 
@@ -693,7 +733,9 @@ All tests are under `test/` and run with `npm test` (Vitest).
 ### Helpers
 
 - **`ManualClock`** (`test/helpers/manual-clock.ts`) implements `Clock`.
-  Time moves only through `await clock.advance(ms)`, which runs due timers one
+  `clock.block(ms)` moves time without running anything, like synchronous code
+  that blocks the event loop. Otherwise time moves only through
+  `await clock.advance(ms)`, which runs due timers one
   at a time in time order, setting `now` to each timer's time and awaiting
   `flush()` after each, then sets `now` to the end. `wallNow()` moves with
   `now()` (default wall start: 2026-01-01T00:00:00Z). It clamps delays like
@@ -702,7 +744,8 @@ All tests are under `test/` and run with `npm test` (Vitest).
   microtask has run. **`deferred()`** gives a promise with external
   `resolve`/`reject`, to hold `fn` open.
 - **`makeLane(options, extra)`** builds a `Lane` on a `ManualClock` and
-  records every event (with its time) in `events`. **`recorder(clock)`**
+  records every event (with its time) in `events`; `extra.onEvent` acts as a
+  listener that may call back into the lane. **`recorder(clock)`**
   records the clock time at which each `fn` actually ran.
 - **`makePacer(options)`** builds a `Pacer` through `createPacer` on a
   `ManualClock` and records every event.
@@ -717,14 +760,16 @@ Unit tests never fake global timers. Only `clock.test.ts`, `pacer.test.ts`
 | `clock.test.ts` | real clock, clamping, missing `unref` |
 | `errors.test.ts` | codes, names, exact messages, the brand |
 | `emitter.test.ts` | order, unsubscribe, throwing listeners, no loops |
-| `window.test.ts` | half-open window, wrap-around, D-144 |
+| `window.test.ts` | half-open window, wrap-around, reserved slots, growing, D-144 |
 | `queue.test.ts` | priority order, removal, `dropOldestLowest` |
 | `detect.test.ts` | the whole `Retry-After` grammar, `readHeader` |
 | `options.test.ts` | every validation rule and message |
-| `lane.start-limit.test.ts` | pacing, settle-once, sync throws, event order |
+| `lane.start-limit.test.ts` | pacing, sync throws, event order, a blocked event loop |
 | `lane.concurrency.test.ts` | `maxConcurrent`, independence from the window |
 | `lane.queue.test.ts` | abort, listener count, overflow, priorities |
 | `lane.lifecycle.test.ts` | pauses, `clearQueue`, `dispose`, `onIdle` |
+| `lane.reentrancy.test.ts` | listeners that call back into the lane |
+| `lane.timeout.test.ts` | `timeoutMs` and the signal `fn` receives |
 | `lane.stats.test.ts` | every `stats()` field, D-145 |
 | `lane.detection.test.ts` | detector paths, caps, throwing detectors |
 | `pacer.test.ts` | keys, resolver, precedence, post-dispose behaviour |
@@ -739,8 +784,10 @@ replaced; their tests are regressions that must keep passing.
 ### Property tests
 
 `test/properties.test.ts` generates a configuration and up to 60 steps (run,
-abort, pause, resume, clearPause, advance) over three keys, then disposes and
-checks the invariants. It runs 200 programs; set `FC_SEED=<n>` to replay a
+abort, pause, resume, clearPause, clearQueue, advance) over three keys, then
+disposes and checks the invariants. A `run` step may block the event loop
+afterwards. A second property adds listeners that do any of these things, or
+dispose the pacer, when the nth event arrives. Each runs 200 programs; set `FC_SEED=<n>` to replay a
 failure (fast-check prints the seed and the shrunk counterexample).
 
 **Assertions inside event listeners do not fail a test:** the pacer catches
@@ -754,7 +801,7 @@ test; it should fail within a few programs.
 ### Integration, smoke and browser checks
 
 - `examples.test.ts` starts a `node:http` server on port 0 that answers 429
-  with `Retry-After: 1` to the 7th request. It checks the window (with 1 ms
+  with `Retry-After: 1` to the first request. It checks the window (with 1 ms
   tolerance, because the `started` listener reads the clock a few
   microseconds after the pacer does) and that nothing starts within 950 ms
   after the 429.
@@ -767,7 +814,8 @@ test; it should fail within a few programs.
   `scripts/smoke/deno.ts` and `bun.mjs` run in CI against `dist/`.
 - `npm run check:browser` bundles `dist` for the browser with esbuild and
   fails on any Node built-in import or `process`/`Buffer` reference
-  (comments are stripped first by minifying).
+  (comments are stripped first by minifying), or if minifying changes an
+  error's `name`.
 
 ## 10. Pitfalls
 
@@ -777,9 +825,12 @@ test; it should fail within a few programs.
 - **Never read time or set timers outside the clock** (see 5.1).
 - **Never emit while state is half-updated.** Listeners run synchronously
   and may call back into the lane. Update fields first, emit last, as
-  `#start` and `#finish` do.
-- **Every path that ends a call must go through `#settle`** (and emit one
-  `done`). Adding a new way to remove calls? Use `#removeQueued`.
+  `#start` and `#finish` do. After an `#emit`, do not trust anything you read
+  before it.
+- **Every call must emit exactly one `done`.** Adding a new way to remove
+  calls? Use `#withdraw` for all of them, then `#reportWithdrawn`.
+- **Never count a start from `#start`.** The caller can block the event loop
+  before `fn` begins; only `#begin` knows the time (see 5.4).
 - **Detach from the signal whenever a call leaves the queue**, or listeners
   leak on long-lived signals.
 - **Pump after any change that can allow a start** (settle, resume,
