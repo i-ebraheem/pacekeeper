@@ -41,6 +41,9 @@ A new source file must be added to `route.json` and given notes, or skipped ther
 
 `shell/` is the same in the JavaScript and Python repositories. Change both.
 
+In `chapters.html`, `data-widget="sim"` turns an element into an interactive part.
+The parts are in `WIDGETS` in `shell/app.js`.
+
 ## Writing notes
 
 ```text

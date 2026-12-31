@@ -1,18 +1,12 @@
 <!-- Hand-written chapters. data-about lists the files a chapter describes: when one changes, the build asks you to reread it. -->
 <section id="home" data-title="Start" data-about="">
-<div class="hero"><div>
+<div class="hero"><canvas data-widget="hero" role="img" aria-label="Runners on a track. Two may start in any 1.6 seconds; the others wait at the gate."></canvas><div>
 <h1>Every call waits for its turn.</h1>
 <p>Welcome to the team. This guide takes you from "what is this?" to understanding every line of pacekeeper, the JavaScript library that keeps programs under a server's speed limit.</p>
 <p><a class="pri" href="#/c/problem">Start the warm-up</a><a class="ghost" href="#/c/playground">Or play with it first</a></p>
-<div class="facts"><span><b>{{FILES}}</b>files</span><span><b>{{LINES}}</b>lines of code</span><span><b>{{NOTES}}</b>explanations</span><span><b>{{TESTS}}</b>test blocks</span></div>
-<svg viewBox="0 0 980 190" role="img" aria-label="Runners start two at a time on a running track">
-<g stroke="#fff7ec" stroke-opacity=".5" stroke-width="3" fill="none"><path d="M0 20H980M0 70H980M0 120H980M0 170H980"/></g>
-<path d="M210 8V182" stroke="#ffd23f" stroke-width="8"/>
-<g fill="#fff7ec"><circle cx="150" cy="45" r="14"/><circle cx="150" cy="95" r="14"/><circle cx="150" cy="145" r="14"/><circle cx="105" cy="45" r="14" opacity=".75"/><circle cx="105" cy="95" r="14" opacity=".75"/><circle cx="105" cy="145" r="14" opacity=".75"/><circle cx="60" cy="45" r="14" opacity=".5"/><circle cx="60" cy="95" r="14" opacity=".5"/><circle cx="60" cy="145" r="14" opacity=".5"/></g>
-<g fill="#ffd23f"><circle cx="420" cy="45" r="14"><animateMotion dur="6s" repeatCount="indefinite" path="M-190 0H600"/></circle><circle cx="420" cy="95" r="14"><animateMotion dur="6s" repeatCount="indefinite" path="M-190 0H600"/></circle><circle cx="700" cy="45" r="14"><animateMotion dur="6s" begin="-3s" repeatCount="indefinite" path="M-470 0H320"/></circle><circle cx="700" cy="145" r="14"><animateMotion dur="6s" begin="-3s" repeatCount="indefinite" path="M-470 0H320"/></circle></g>
-</svg>
 </div></div>
 <div class="page">
+<p class="facts">The project has <b>{{FILES}}</b> files with <b>{{LINES}}</b> lines. This guide explains them in <b>{{NOTES}}</b> short notes and walks through <b>{{TESTS}}</b> tests.</p>
 <h2>Your training plan</h2>
 <p class="lead">Go from top to bottom. The page remembers what you finished, in this browser only. It works without the internet.</p>
 <div class="courses"></div>
@@ -29,28 +23,19 @@
 <p>pacekeeper stands between your program and the server. You hand it your calls, and it starts each one at the right moment.</p>
 <h3>Why simple counting is not enough</h3>
 <p>The obvious idea is to count per second on the clock: 10 in this second, 10 in the next. That has a hole in it.</p>
-<figure class="scroll"><svg viewBox="0 0 900 300" style="min-width:640px" role="img" aria-label="A fixed window lets eight starts through in a short time, a rolling window does not">
-<text x="0" y="22" font-size="19" font-weight="600">Counting per clock second, limit 4</text>
-<rect x="0" y="40" width="440" height="60" rx="8" fill="var(--card)" stroke="var(--line)" stroke-width="2"/><rect x="450" y="40" width="440" height="60" rx="8" fill="var(--card)" stroke="var(--line)" stroke-width="2"/>
-<rect x="340" y="34" width="220" height="72" rx="8" fill="var(--stop)" opacity=".18"/>
-<g fill="var(--stop)"><circle cx="360" cy="70" r="9"/><circle cx="383" cy="70" r="9"/><circle cx="406" cy="70" r="9"/><circle cx="429" cy="70" r="9"/><circle cx="466" cy="70" r="9"/><circle cx="489" cy="70" r="9"/><circle cx="512" cy="70" r="9"/><circle cx="535" cy="70" r="9"/></g>
-<text x="340" y="130" font-size="17">8 starts in half a second: the server refuses</text>
-<text x="0" y="182" font-size="19" font-weight="600">Rolling window, limit 4</text>
-<rect x="0" y="200" width="890" height="60" rx="8" fill="var(--card)" stroke="var(--line)" stroke-width="2"/>
-<rect x="350" y="194" width="440" height="72" rx="8" fill="var(--go)" opacity=".18"/>
-<g fill="var(--go)"><circle cx="360" cy="230" r="9"/><circle cx="383" cy="230" r="9"/><circle cx="406" cy="230" r="9"/><circle cx="429" cy="230" r="9"/><circle cx="800" cy="230" r="9"/><circle cx="823" cy="230" r="9"/><circle cx="846" cy="230" r="9"/><circle cx="869" cy="230" r="9"/></g>
-<text x="350" y="290" font-size="17">Any second you look at has at most 4</text>
-</svg><figcaption>Both rows obey "4 per second" on paper. Only the rolling window obeys it in every second you could pick.</figcaption></figure>
+<p>Here are two programs with the same limit: 4 starts per second. Each dot is one start. Drag the one-second frame and count.</p>
+<div class="frame-it" data-widget="window"></div>
+<p>Both rows obey "4 per second" on paper. But the server may look at any second it likes. Only the rolling window obeys the limit in every one of them.</p>
 <p>pacekeeper uses the rolling window. The code for it is surprisingly short: <a href="#/f/src/window.ts">window.ts</a>.</p>
 </section>
 
 <section id="playground" data-title="Playground" data-about="src/lane.ts">
 <h2>Play with one lane</h2>
 <p class="lead">Each runner is one call. They wait at the gate until the rules let them go.</p>
-<div id="sim" class="panel sim"></div>
+<div class="sim" data-widget="sim"></div>
 <h3>Things to try</h3>
 <ol class="steps">
-<li>Send 10 calls and watch the light box on the timeline. It never holds more starts than the limit.</li>
+<li>Send 10 calls and watch the coloured box on the timeline. It never holds more starts than the limit.</li>
 <li>Set "Max running at once" to 1. Now the window has room, but calls still wait. These are two separate rules.</li>
 <li>While calls are waiting, send an urgent one. It goes to the front, but it does not interrupt a running call.</li>
 <li>Press "Server says 429". The gate turns red. Calls already running continue.</li>
@@ -61,7 +46,7 @@
 <section id="map" data-title="The map" data-about="src/index.ts src/pacer.ts src/lane.ts src/fetch.ts src/axios.ts">
 <h2>The map</h2>
 <p class="lead">The code is built in layers. A file uses only files from lower layers. So you can understand the bottom without knowing the top.</p>
-<div class="layers">
+<div class="layers" data-widget="map">
 <div class="layer"><b>Front doors</b><div class="chips"><a class="chip" href="#/f/src/index.ts">index.ts</a><a class="chip" href="#/f/src/fetch.ts">fetch.ts</a><a class="chip" href="#/f/src/axios.ts">axios.ts</a></div></div>
 <div class="layer"><b>Front desk</b><div class="chips"><a class="chip" href="#/f/src/pacer.ts">pacer.ts</a></div></div>
 <div class="layer"><b>Engine</b><div class="chips"><a class="chip" href="#/f/src/lane.ts">lane.ts</a></div></div>
@@ -86,11 +71,11 @@
 <section id="life" data-title="Life of one call" data-about="src/pacer.ts src/lane.ts">
 <h2>Follow one call</h2>
 <p class="lead">You write <code>await pacer.run(() => fetch(url))</code>. What happens inside? Step through it.</p>
-<div class="walk">
+<div class="walk" data-widget="walk">
 <template data-title="Arrive"><h3>The front desk checks it</h3><p>Is this really a function? Are the options right? Is the pacer still open? Every problem becomes a rejected promise, so there is one way to handle errors.</p><p>Then the pacer finds the lane for the key, or creates it.</p><p>Code: <code>#run</code> and <code>#laneFor</code> in <a href="#/f/src/pacer.ts">pacer.ts</a></p></template>
 <template data-title="Join the queue"><h3>It gets a place in line</h3><p>Every call goes into the queue, even when it could start right now. The lane announces <code>queued</code>.</p><p>If the queue is full, the call is refused, or an older one has to leave.</p><p>Code: <code>run</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
 <template data-title="Pass three gates"><h3>The pump looks at the front</h3><p>1. Is the key <b>not paused</b>?<br>2. Are <b>fewer than maxConcurrent</b> calls running?<br>3. Does the <b>window</b> have room?</p><p>Three times yes, and it goes. Otherwise it stays, and the lane sets an alarm for the next useful moment.</p><p>Code: <code>#pump</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
-<template data-title="Start"><h3>Written down, then run</h3><p>The start time goes into the window and <code>started</code> is announced. Your function runs a tiny moment later.</p><p>Code: <code>#start</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
+<template data-title="Start"><h3>A reserved place, then the real start</h3><p>The call gets a place in the window and <code>started</code> is announced. A tiny moment later your function begins, and that time is written down.</p><p>Why two steps? Your program may be busy in between. The limit has to count from the moment your function really begins.</p><p>Code: <code>#start</code> and <code>#begin</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
 <template data-title="Finish"><h3>First look, then answer</h3><p>The detector looks at the result. If the server said "too many", the lane pauses. Only then do you get your result.</p><p>So if you retry right away, the pause is already there.</p><p>Code: <code>#finish</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
 <template data-title="Make room"><h3>The next one may go</h3><p>One call fewer is running, so the pump runs again. If nothing is left, the lane announces <code>idle</code>. If nobody uses the key for a while, the lane is removed.</p><p>Code: <code>#reschedule</code> in <a href="#/f/src/lane.ts">lane.ts</a></p></template>
 </div>
@@ -111,7 +96,7 @@
 <text x="129" y="80" text-anchor="middle">Something changed:</text><text x="129" y="102" text-anchor="middle">new call, end, pause</text><text x="755" y="42" text-anchor="middle">Start what is allowed</text><text x="755" y="136" text-anchor="middle">Set one alarm for later</text>
 <g fill="none" stroke="var(--track)" stroke-width="3"><path d="M254 83H340M520 70C570 70 570 36 612 36M520 96C570 96 570 130 612 130M755 160C755 200 435 200 435 128"/><path d="M332 76l10 7-10 7M604 29l10 7-10 7M604 123l10 7-10 7M428 136l7-10 7 10"/></g></g></svg></figure>
 <h3>3. Remember the change, then announce it</h3>
-<p>Listeners run at once and may call back into the lane. So the code first finishes changing its own state and only then speaks. When you edit this code, keep that order.</p>
+<p>Listeners run at once and may call back into the lane. So the code first finishes changing its own state and only then speaks. After it has spoken, it checks everything again. When you edit this code, keep that order.</p>
 <h3>4. Time is a part you can swap</h3>
 <p>No file except <a href="#/f/src/clock.ts">clock.ts</a> asks the computer for the time. Tests plug in a <a href="#/f/test/helpers/manual-clock.ts">clock they move by hand</a>. That makes them fast and exact.</p>
 <h3>5. Your function is a guest</h3>
@@ -131,7 +116,7 @@ npm test        # run all tests</pre>
 <div class="scroll"><table><tr><th>Command</th><th>What it does</th></tr><tr><td><code>npx vitest</code></td><td>Runs the tests again whenever you save</td></tr><tr><td><code>npx vitest run test/window.test.ts</code></td><td>Runs one test file</td></tr><tr><td><code>npm run typecheck</code></td><td>Finds type mistakes</td></tr><tr><td><code>npm run lint</code></td><td>Finds suspicious code</td></tr><tr><td><code>npm run format</code></td><td>Formats all files</td></tr><tr><td><code>npm run build</code></td><td>Creates <code>dist/</code></td></tr></table></div>
 <h3>Three small labs</h3>
 <p>Break things on purpose, see which test notices, then undo it with <code>git restore src</code>.</p>
-<details class="lab"><summary>Lab 1: cheat the window</summary><p>In <a href="#/f/src/window.ts">window.ts</a>, in <code>nextAllowedAt</code>, use <code>this.intervalMs / 2</code>. Run <code>npm test</code>. Which test names describe the broken promise?</p></details>
+<details class="lab"><summary>Lab 1: cheat the window</summary><p>In <a href="#/f/src/window.ts">window.ts</a>, in <code>nextAllowedAt</code>, use <code>this.#intervalMs / 2</code>. Run <code>npm test</code>. Which test names describe the broken promise?</p></details>
 <details class="lab"><summary>Lab 2: forget to pump</summary><p>In <a href="#/f/src/lane.ts">lane.ts</a>, remove <code>this.#pump()</code> at the end of <code>#finish</code>. What do you expect to happen to calls that wait because of <code>maxConcurrent</code>?</p></details>
 <details class="lab"><summary>Lab 3: write a detector</summary><p>Write a detector for a client that throws <code>{ code: 'SLOW_DOWN', waitSeconds: 5 }</code>. Remember: <code>retryAfter</code> returns milliseconds when it returns a number.</p><pre class="sh">const detector = {
   isRemoteRateLimit: (o) => !o.ok && o.error?.code === 'SLOW_DOWN',
@@ -147,7 +132,7 @@ npm test        # run all tests</pre>
 <div><dt>Call</dt><dd>One use of <code>run()</code>: your function plus its options.</dd></div>
 <div><dt>Key</dt><dd>A name for one destination, usually an API host.</dd></div>
 <div><dt>Lane</dt><dd>Everything the pacer remembers about one key. Users never see it.</dd></div>
-<div><dt>Start</dt><dd>The moment a call is let go. The limit counts starts, not running calls.</dd></div>
+<div><dt>Start</dt><dd>The moment a call's function begins. The limit counts starts, not running calls.</dd></div>
 <div><dt>Rolling window</dt><dd>The last second (or any interval), measured from now, not from the clock.</dd></div>
 <div><dt>Pump</dt><dd>The function that starts every waiting call that may start.</dd></div>
 <div><dt>Rate limit</dt><dd>A server's rule for how many requests it accepts.</dd></div>
